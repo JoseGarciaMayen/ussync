@@ -23,7 +23,7 @@ pub enum ManifestError {
     InvalidAccountId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CourseOverride {
     #[serde(default)]
     pub folder: Option<String>,
