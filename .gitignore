@@ -17,6 +17,10 @@ local.properties
 app/release.keystore
 *.jks
 *.keystore
+target/
+node_modules/
+*.apk
+*.aab
 *.md
 !README.md
 !README_EN.md
