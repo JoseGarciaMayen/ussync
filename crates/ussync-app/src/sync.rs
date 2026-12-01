@@ -11,9 +11,10 @@ use ussync_core::hash::sha256_file;
 use ussync_core::index::LibraryIndex;
 use ussync_core::layout::LibraryLayout;
 use ussync_core::manifest::{ManifestStore, MANIFEST_SCHEMA};
-use ussync_core::model::{Course, Document, DownloadRecord, Source};
+use ussync_core::model::{ChangeKind, Course, Document, DownloadAction, DownloadRecord, Rule, Source};
 use ussync_core::publish::{Publication, Publisher};
 use ussync_core::reconcile::{grace_elapsed, MatchKind, Reconciler};
+use ussync_core::rules::{evaluate, RuleContext};
 
 use ussync_net::ev::{self, EvClient, EvUser};
 
@@ -46,6 +47,7 @@ pub enum PlanAction {
     Present,
     Unavailable,
     Missing,
+    Ignored,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,6 +58,7 @@ pub struct PlanItem {
     pub course_name: String,
     pub filename: String,
     pub relative_path: String,
+    pub ev_path: String,
     pub source: Source,
     pub revision: Option<String>,
     pub size: Option<u64>,
@@ -139,6 +142,59 @@ impl SyncEngine {
         Ok(())
     }
 
+    pub fn rules(&self) -> Vec<Rule> {
+        self.manifest()
+            .effective_config()
+            .map(|effective| effective.config.rules)
+            .unwrap_or_default()
+    }
+
+    pub fn set_ignore(
+        &self,
+        course_id: &str,
+        path_prefix: Option<&str>,
+        filename: Option<&str>,
+        ignored: bool,
+    ) -> Result<()> {
+        let mut effective = self.manifest().effective_config()?;
+        let norm_prefix = path_prefix
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let norm_name = filename
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        effective.config.rules.retain(|rule| {
+            !(rule.action == DownloadAction::Ignore
+                && rule.course_id.as_deref() == Some(course_id)
+                && rule.path_prefix.as_deref() == norm_prefix.as_deref()
+                && rule.name_contains.as_deref() == norm_name.as_deref())
+        });
+        if ignored {
+            effective.config.rules.push(Rule {
+                id: format!("ignore:{}:{}", course_id, now()),
+                priority: if norm_name.is_some() { 100 } else { 50 },
+                source: Some(Source::Ev),
+                course_id: Some(course_id.to_string()),
+                path_prefix: norm_prefix,
+                extension: None,
+                name_contains: norm_name,
+                min_size: None,
+                max_size: None,
+                change_kind: None,
+                action: DownloadAction::Ignore,
+                enabled: true,
+                created_at: now(),
+            });
+        }
+        effective.config.updated_at = now();
+        effective.config.updated_by = self.device_id.clone();
+        effective.config.schema = MANIFEST_SCHEMA;
+        self.manifest().write_config(&effective.config)?;
+        Ok(())
+    }
+
     /// Índice de la biblioteca, respetando las carpetas ignoradas.
     pub fn index(&self) -> Result<LibraryIndex> {
         Ok(LibraryIndex::scan(&self.library_root)?)
@@ -196,10 +252,12 @@ impl SyncEngine {
     /// Calcula qué haría falta descargar, sin tocar la red.
     pub fn plan(&self) -> Result<Vec<PlanItem>> {
         let index = self.index()?;
+        let rules = self.rules();
         let documents = self.store.documents(&self.account_id)?;
         let mut items = Vec::with_capacity(documents.len());
         for document in documents {
             let layout = self.layout_for(&document.course_id);
+            let ev_path = document.path.join("/");
             let record = self.store.latest_record(&document.key)?;
             let exists = record
                 .as_ref()
@@ -211,7 +269,20 @@ impl SyncEngine {
                 || index.files.iter().any(|file| {
                     same_name_and_size(file, &document)
                 });
-            let action = if !document.remote_available {
+            let is_ignored = evaluate(
+                &rules,
+                &RuleContext {
+                    source: document.source,
+                    course_id: &document.course_id,
+                    relative_path: &ev_path,
+                    filename: &document.filename,
+                    size: document.size,
+                    change_kind: ChangeKind::New,
+                },
+            ) == DownloadAction::Ignore;
+            let action = if is_ignored && !exists {
+                PlanAction::Ignored
+            } else if !document.remote_available {
                 PlanAction::Unavailable
             } else if let Some(record) = &record {
                 let same_revision = record.revision.as_deref() == document.revision.as_deref();
@@ -238,6 +309,7 @@ impl SyncEngine {
                     .as_ref()
                     .map(|record| record.relative_path.clone())
                     .unwrap_or_else(|| layout.relative_path(&document)),
+                ev_path,
                 source: document.source,
                 revision: document.revision.clone(),
                 size: document.size,

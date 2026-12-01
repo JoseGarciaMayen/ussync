@@ -941,3 +941,22 @@ pub async fn link_library_dirs(
 
     Ok(moved)
 }
+
+#[tauri::command]
+pub async fn set_ev_ignore(
+    state: State<'_, AppState>,
+    course_id: String,
+    path_prefix: Option<String>,
+    filename: Option<String>,
+    ignored: bool,
+) -> CommandResult<()> {
+    let engine = require_engine(&state)?;
+    engine
+        .set_ignore(
+            &course_id,
+            path_prefix.as_deref(),
+            filename.as_deref(),
+            ignored,
+        )
+        .map_err(|error| error.to_string())
+}

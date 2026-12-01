@@ -47,7 +47,8 @@ export type PlanAction =
   | "UPDATE"
   | "PRESENT"
   | "UNAVAILABLE"
-  | "MISSING";
+  | "MISSING"
+  | "IGNORED";
 
 export interface PlanItemDto {
   key: string;
@@ -55,6 +56,7 @@ export interface PlanItemDto {
   courseName: string;
   filename: string;
   relativePath: string;
+  evPath: string;
   source: Source;
   revision: string | null;
   size: number | null;
@@ -149,4 +151,10 @@ export const api = {
     invoke<number>("flatten_library_dir", { dir, subdirs, removeEmpty }),
   linkLibraryDirs: (sources: string[], targetDir: string, removeEmpty: boolean) =>
     invoke<number>("link_library_dirs", { sources, targetDir, removeEmpty }),
+  setEvIgnore: (
+    courseId: string,
+    pathPrefix: string | null,
+    filename: string | null,
+    ignored: boolean,
+  ) => invoke<void>("set_ev_ignore", { courseId, pathPrefix, filename, ignored }),
 };

@@ -10,7 +10,7 @@ import {
   type TreeFileDto,
 } from "./api";
 
-type Tab = "library" | "downloads" | "courses" | "settings";
+type Tab = "library" | "ev" | "downloads" | "courses" | "settings";
 type ThemeMode = "system" | "light" | "dark";
 type LibraryFilter = "all" | "pending" | "present";
 
@@ -207,6 +207,12 @@ export default function App() {
             Biblioteca
           </button>
           <button
+            className={`nav-pill ${tab === "ev" ? "active" : ""}`}
+            onClick={() => setTab("ev")}
+          >
+            Enseñanza Virtual
+          </button>
+          <button
             className={`nav-pill ${tab === "downloads" ? "active" : ""}`}
             onClick={() => setTab("downloads")}
           >
@@ -290,6 +296,15 @@ export default function App() {
             refreshStatus={refreshStatus}
             onPickLibrary={handlePickLibrary}
             onGoSettings={() => setTab("settings")}
+          />
+        )}
+        {tab === "ev" && (
+          <EvExplorerView
+            status={status}
+            busy={busy}
+            notify={notify}
+            run={run}
+            refreshStatus={refreshStatus}
           />
         )}
         {tab === "downloads" && (
@@ -1930,6 +1945,489 @@ function TreeDir({
   );
 }
 
+function EvExplorerView({
+  status,
+  busy,
+  notify,
+  run,
+  refreshStatus,
+}: CommonProps & { status: StatusDto | null }) {
+  const [plan, setPlan] = useState<PlanItemDto[]>([]);
+  const [courses, setCourses] = useState<CourseDto[]>([]);
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [evDir, setEvDir] = useState<string>("");
+  const [filter, setFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "present" | "ignored">("all");
+  const [linkModal, setLinkModal] = useState<{
+    sourceRel: string;
+    targetDir: string;
+    removeEmpty: boolean;
+  } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [nextPlan, nextCourses] = await Promise.all([api.plan(), api.listCourses()]);
+      setPlan(nextPlan);
+      setCourses(nextCourses);
+    } catch (error) {
+      notify(messageOf(error), true);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    void load();
+  }, [load, status?.documents, status?.courses]);
+
+  const courseList = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; total: number; pending: number }>();
+    for (const item of plan) {
+      const entry = map.get(item.courseId) ?? {
+        id: item.courseId,
+        name: item.courseName,
+        total: 0,
+        pending: 0,
+      };
+      entry.total += 1;
+      if (item.action === "NEW" || item.action === "UPDATE" || item.action === "MISSING") {
+        entry.pending += 1;
+      }
+      map.set(item.courseId, entry);
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, "es"));
+  }, [plan]);
+
+  const activeCourseName = useMemo(() => {
+    if (!selectedCourseId) return null;
+    return (
+      courseList.find((c) => c.id === selectedCourseId)?.name ??
+      courses.find((c) => c.id === selectedCourseId)?.name ??
+      null
+    );
+  }, [selectedCourseId, courseList, courses]);
+
+  const isSearching = filter.trim().length > 0 || statusFilter !== "all";
+
+  const { subfolders, files } = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    const folderMap = new Map<string, { name: string; path: string; count: number; localSample: string }>();
+    const directFiles: PlanItemDto[] = [];
+    const prefix = evDir ? `${evDir}/` : "";
+
+    for (const item of plan) {
+      if (selectedCourseId && item.courseId !== selectedCourseId) continue;
+      if (
+        statusFilter === "pending" &&
+        item.action !== "NEW" &&
+        item.action !== "UPDATE" &&
+        item.action !== "MISSING"
+      ) {
+        continue;
+      }
+      if (statusFilter === "present" && item.action !== "PRESENT") continue;
+      if (statusFilter === "ignored" && item.action !== "IGNORED") continue;
+      if (
+        needle &&
+        !`${item.courseName} ${item.evPath} ${item.relativePath} ${item.filename}`
+          .toLowerCase()
+          .includes(needle)
+      ) {
+        continue;
+      }
+
+      if (!selectedCourseId || isSearching) {
+        directFiles.push(item);
+        continue;
+      }
+
+      const normEv = item.evPath.replace(/^\/+|\/+$/g, "");
+      if (evDir && normEv !== evDir && !normEv.startsWith(prefix)) continue;
+
+      if (normEv === evDir) {
+        directFiles.push(item);
+      } else {
+        const rest = evDir ? normEv.slice(prefix.length) : normEv;
+        const nextSeg = rest.split("/")[0] ?? "";
+        if (!nextSeg) {
+          directFiles.push(item);
+        } else {
+          const childPath = evDir ? `${evDir}/${nextSeg}` : nextSeg;
+          const localDir = item.relativePath.includes("/")
+            ? item.relativePath.slice(0, item.relativePath.lastIndexOf("/"))
+            : "";
+          const existing = folderMap.get(childPath);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            folderMap.set(childPath, {
+              name: nextSeg,
+              path: childPath,
+              count: 1,
+              localSample: localDir,
+            });
+          }
+        }
+      }
+    }
+
+    const sortedFolders = Array.from(folderMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, "es"),
+    );
+    directFiles.sort((a, b) => a.filename.localeCompare(b.filename, "es"));
+    return { subfolders: sortedFolders, files: directFiles };
+  }, [plan, selectedCourseId, evDir, filter, statusFilter, isSearching]);
+
+  const toggleIgnore = async (
+    courseId: string,
+    pathPrefix: string | null,
+    filename: string | null,
+    ignored: boolean,
+  ) => {
+    const res = await run(ignored ? "Ignorando en EV…" : "Restaurando en EV…", () =>
+      api.setEvIgnore(courseId, pathPrefix, filename, ignored),
+    );
+    if (res !== undefined) {
+      notify(ignored ? "Marcado como ignorado." : "Regla de ignorar eliminada.");
+      await load();
+      await refreshStatus();
+    }
+  };
+
+  const downloadOne = async (key: string) => {
+    const res = await run("Descargando documento…", () => api.downloadOne(key));
+    if (res !== undefined) {
+      notify("Documento descargado.");
+      await load();
+      await refreshStatus();
+    }
+  };
+
+  const applyLink = async () => {
+    if (!linkModal) return;
+    const target = linkModal.targetDir.trim();
+    if (!linkModal.sourceRel || !target) return;
+    const moved = await run("Enlazando carpeta…", () =>
+      api.linkLibraryDirs([linkModal.sourceRel], target, linkModal.removeEmpty),
+    );
+    if (moved !== undefined) {
+      notify(`Enlazado «${linkModal.sourceRel}» → «${target}» (${moved} archivos movidos).`);
+      setLinkModal(null);
+      await load();
+      await refreshStatus();
+    }
+  };
+
+  const breadcrumbs = evDir ? evDir.split("/").filter(Boolean) : [];
+
+  return (
+    <div className="split">
+      <aside className="sidebar">
+        <h3>Enseñanza Virtual</h3>
+        <div
+          className={`tree-node ${selectedCourseId === null ? "selected" : ""}`}
+          onClick={() => {
+            setSelectedCourseId(null);
+            setEvDir("");
+          }}
+        >
+          <span className="tree-label">Todas las asignaturas</span>
+          <span className="tree-count">{plan.length}</span>
+        </div>
+        {courseList.map((course) => (
+          <div
+            key={course.id}
+            className={`tree-node ${selectedCourseId === course.id ? "selected" : ""}`}
+            onClick={() => {
+              setSelectedCourseId(course.id);
+              setEvDir("");
+            }}
+            title={course.name}
+          >
+            <span className="tree-label">{course.name}</span>
+            <span className="tree-count">
+              {course.pending > 0 ? `${course.pending}/${course.total}` : course.total}
+            </span>
+          </div>
+        ))}
+      </aside>
+
+      <section className="content">
+        <div className="breadcrumbs">
+          <div className="pathbar">
+            <button
+              className={`crumb ${selectedCourseId === null ? "active" : ""}`}
+              onClick={() => {
+                setSelectedCourseId(null);
+                setEvDir("");
+              }}
+            >
+              Enseñanza Virtual
+            </button>
+            {activeCourseName && (
+              <>
+                <span className="crumb-sep">/</span>
+                <button
+                  className={`crumb ${evDir === "" ? "active" : ""}`}
+                  onClick={() => setEvDir("")}
+                >
+                  {activeCourseName}
+                </button>
+              </>
+            )}
+            {breadcrumbs.map((segment, index) => {
+              const path = breadcrumbs.slice(0, index + 1).join("/");
+              const isLast = index === breadcrumbs.length - 1;
+              return (
+                <span key={path} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                  <span className="crumb-sep">/</span>
+                  <button
+                    className={`crumb ${isLast ? "active" : ""}`}
+                    onClick={() => setEvDir(path)}
+                  >
+                    {segment}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+          {selectedCourseId && evDir && (
+            <button
+              className="ghost sm"
+              onClick={() => void toggleIgnore(selectedCourseId, evDir, null, true)}
+              disabled={!!busy}
+            >
+              Ignorar esta carpeta
+            </button>
+          )}
+        </div>
+
+        {linkModal && (
+          <div className="explorer-panel">
+            <div className="explorer-panel-head">
+              <strong style={{ fontSize: 13 }}>
+                Enlazar «{linkModal.sourceRel}» a otra carpeta de tu biblioteca:
+              </strong>
+            </div>
+            <div className="explorer-panel-body">
+              <div className="row">
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Guardar todo en:</span>
+                <input
+                  autoFocus
+                  value={linkModal.targetDir}
+                  onChange={(e) => setLinkModal({ ...linkModal, targetDir: e.target.value })}
+                  placeholder="Ej: TAI/Teoria"
+                  style={{ flex: "1 1 240px" }}
+                />
+              </div>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={linkModal.removeEmpty}
+                    onChange={(e) => setLinkModal({ ...linkModal, removeEmpty: e.target.checked })}
+                  />
+                  Eliminar carpetas vacías al terminar
+                </label>
+                <div className="row">
+                  <button className="primary sm" onClick={() => void applyLink()} disabled={!!busy}>
+                    Enlazar y mover
+                  </button>
+                  <button className="ghost sm" onClick={() => setLinkModal(null)}>
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="toolbar">
+          <input
+            placeholder="Buscar en Enseñanza Virtual…"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            style={{ minWidth: 240, flex: "0 1 300px" }}
+          />
+          <div className="filter-pills">
+            <button
+              className={`filter-pill ${statusFilter === "all" ? "active" : ""}`}
+              onClick={() => setStatusFilter("all")}
+            >
+              Todos
+            </button>
+            <button
+              className={`filter-pill ${statusFilter === "pending" ? "active" : ""}`}
+              onClick={() => setStatusFilter("pending")}
+            >
+              Diferencias
+            </button>
+            <button
+              className={`filter-pill ${statusFilter === "present" ? "active" : ""}`}
+              onClick={() => setStatusFilter("present")}
+            >
+              En tu PC
+            </button>
+            <button
+              className={`filter-pill ${statusFilter === "ignored" ? "active" : ""}`}
+              onClick={() => setStatusFilter("ignored")}
+            >
+              Ignorados
+            </button>
+          </div>
+          <span className="muted" style={{ fontSize: 12.5 }}>
+            {subfolders.length > 0 && `${subfolders.length} carpetas · `}
+            {files.length} {files.length === 1 ? "archivo" : "archivos"}
+          </span>
+          <div className="spacer" />
+          <button className="ghost sm" onClick={() => void load()} disabled={!!busy}>
+            Recargar
+          </button>
+        </div>
+
+        {files.length === 0 && subfolders.length === 0 ? (
+          <div className="empty">
+            <h3>No hay elementos de Enseñanza Virtual</h3>
+            <p>Inicia sesión y pulsa «Escanear» en la barra superior para comparar con tu biblioteca.</p>
+          </div>
+        ) : (
+          <div className="explorer-list">
+            <table className="explorer-table">
+              <thead>
+                <tr>
+                  <th>Nombre en EV</th>
+                  <th>Destino en tu PC</th>
+                  <th style={{ width: 100 }}>Tamaño</th>
+                  <th style={{ width: 130 }}>Comparación</th>
+                  <th style={{ textAlign: "right", width: 210 }} />
+                </tr>
+              </thead>
+              <tbody>
+                {subfolders.map((folder) => (
+                  <tr
+                    key={`evdir:${folder.path}`}
+                    className="explorer-row clickable"
+                    onDoubleClick={() => setEvDir(folder.path)}
+                  >
+                    <td>
+                      <div className="entry-name-cell">
+                        <span className="entry-icon folder">
+                          <FolderSvg />
+                        </span>
+                        <span className="entry-title">{folder.name}</span>
+                      </div>
+                    </td>
+                    <td className="muted mono">{folder.localSample || "—"}</td>
+                    <td className="muted">
+                      {folder.count} {folder.count === 1 ? "archivo" : "archivos"}
+                    </td>
+                    <td />
+                    <td>
+                      <div className="row-actions">
+                        <button className="sm" onClick={() => setEvDir(folder.path)}>
+                          Abrir
+                        </button>
+                        {folder.localSample && (
+                          <button
+                            className="ghost sm"
+                            onClick={() =>
+                              setLinkModal({
+                                sourceRel: folder.localSample,
+                                targetDir: folder.localSample,
+                                removeEmpty: true,
+                              })
+                            }
+                          >
+                            Enlazar…
+                          </button>
+                        )}
+                        {selectedCourseId && (
+                          <button
+                            className="ghost sm"
+                            onClick={() => void toggleIgnore(selectedCourseId, folder.path, null, true)}
+                            disabled={!!busy}
+                          >
+                            Ignorar
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {files.map((item) => {
+                  const availableLabel =
+                    item.action === "UNAVAILABLE" && item.availableFrom
+                      ? `Disponible ${formatAvailableDate(item.availableFrom)}`
+                      : labelFor(item.action);
+                  return (
+                    <tr key={item.key} className="explorer-row">
+                      <td>
+                        <div className="entry-name-cell">
+                          <FileSvg filename={item.filename} />
+                          <div style={{ minWidth: 0 }}>
+                            <div className="entry-title">{item.filename}</div>
+                            {(!selectedCourseId || isSearching) && (
+                              <div className="subpath">
+                                {item.courseName}
+                                {item.evPath ? ` / ${item.evPath}` : ""}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="muted mono">{item.relativePath}</td>
+                      <td className="muted mono">{formatBytes(item.size)}</td>
+                      <td>
+                        <span className={`status ${item.action}`}>{availableLabel}</span>
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          {(item.action === "NEW" ||
+                            item.action === "UPDATE" ||
+                            item.action === "MISSING") && (
+                            <button
+                              className="primary sm"
+                              onClick={() => void downloadOne(item.key)}
+                              disabled={!!busy}
+                            >
+                              Descargar
+                            </button>
+                          )}
+                          {item.action === "IGNORED" ? (
+                            <button
+                              className="sm"
+                              onClick={() =>
+                                void toggleIgnore(item.courseId, null, item.filename, false)
+                              }
+                              disabled={!!busy}
+                            >
+                              Restaurar
+                            </button>
+                          ) : (
+                            item.action !== "PRESENT" && (
+                              <button
+                                className="ghost sm"
+                                onClick={() =>
+                                  void toggleIgnore(item.courseId, null, item.filename, true)
+                                }
+                                disabled={!!busy}
+                              >
+                                Ignorar
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
 function DownloadsView({
   status,
   busy,
@@ -2501,5 +2999,7 @@ function labelFor(action: PlanItemDto["action"]): string {
       return "Falta";
     case "UNAVAILABLE":
       return "No disponible";
+    case "IGNORED":
+      return "Ignorado";
   }
 }

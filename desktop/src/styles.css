@@ -513,6 +513,12 @@ textarea:focus {
   color: var(--muted);
 }
 
+.status.IGNORED {
+  background: var(--bg-elev-2);
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
 .row-actions {
   display: flex;
   justify-content: flex-end;
