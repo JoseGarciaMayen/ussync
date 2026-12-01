@@ -353,6 +353,43 @@ impl LibraryIndex {
         if !in_folder.is_empty() {
             pool = in_folder;
         }
+        if pool.len() > 1 {
+            if let Some(expected) = query
+                .expected_relative_path
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                let exp_dirs: Vec<String> = parent_of(expected)
+                    .split(['/', '\\'])
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect();
+                if !exp_dirs.is_empty() {
+                    let mut best_score = 0usize;
+                    let mut best: Vec<&LibraryFile> = Vec::new();
+                    for file in &pool {
+                        let cand_dirs = parent_of(&file.relative_path);
+                        let score = cand_dirs
+                            .split(['/', '\\'])
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_ascii_lowercase())
+                            .zip(&exp_dirs)
+                            .take_while(|(a, b)| a == *b)
+                            .count();
+                        if score > best_score {
+                            best_score = score;
+                            best.clear();
+                            best.push(file);
+                        } else if score == best_score && score > 0 {
+                            best.push(file);
+                        }
+                    }
+                    if best.len() == 1 {
+                        return Some(best[0].clone());
+                    }
+                }
+            }
+        }
         if let Some(expected) = query.sha256.as_deref().filter(|value| !value.is_empty()) {
             if pool.len() > 1 {
                 if let Some(file) = pool
@@ -534,6 +571,23 @@ mod tests {
             ..Default::default()
         };
         assert!(index.find_existing(&query).is_none());
+    }
+
+    #[test]
+    fn prefers_closest_expected_parent_when_duplicated_in_course() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        create(root, "PD/Temas/T1.pdf", "a");
+        create(root, "PD/materiales/Temas/T1.pdf", "a");
+        let index = LibraryIndex::scan(root).unwrap();
+        let query = FindQuery {
+            filename: "T1.pdf".to_string(),
+            expected_relative_path: Some("PD/Temas/T1 Intro/T1.pdf".to_string()),
+            preferred_folder: Some("PD".to_string()),
+            ..Default::default()
+        };
+        let found = index.find_existing(&query).unwrap();
+        assert_eq!(found.relative_path, "PD/Temas/T1.pdf");
     }
 
     #[test]
