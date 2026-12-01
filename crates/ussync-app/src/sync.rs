@@ -252,23 +252,38 @@ impl SyncEngine {
     /// Calcula qué haría falta descargar, sin tocar la red.
     pub fn plan(&self) -> Result<Vec<PlanItem>> {
         let index = self.index()?;
+        let reconciler = Reconciler::new(&index);
         let rules = self.rules();
+        let all_courses = self.store.courses(&self.account_id)?;
+        let has_courses = !all_courses.is_empty();
+        let selected_courses: HashSet<String> = all_courses
+            .into_iter()
+            .filter(|course| course.selected)
+            .map(|course| course.id)
+            .collect();
         let documents = self.store.documents(&self.account_id)?;
         let mut items = Vec::with_capacity(documents.len());
+        let mut excluded: HashSet<String> = HashSet::new();
         for document in documents {
+            if has_courses && !selected_courses.contains(&document.course_id) {
+                continue;
+            }
             let layout = self.layout_for(&document.course_id);
             let ev_path = document.path.join("/");
             let record = self.store.latest_record(&document.key)?;
-            let exists = record
-                .as_ref()
-                .and_then(|record| {
-                    ussync_core::index::safe_join(&self.library_root, &record.relative_path)
-                })
-                .map(|path| path.is_file())
-                .unwrap_or(false)
-                || index.files.iter().any(|file| {
-                    same_name_and_size(file, &document)
-                });
+            let found = reconciler
+                .find(
+                    &document,
+                    record.as_ref(),
+                    &layout,
+                    document.course_folder.as_deref(),
+                    &excluded,
+                )
+                .found;
+            if let Some(ref file) = found {
+                excluded.insert(file.relative_path.clone());
+            }
+            let exists = found.is_some();
             let is_ignored = evaluate(
                 &rules,
                 &RuleContext {
@@ -305,9 +320,9 @@ impl SyncEngine {
                 course_id: document.course_id.clone(),
                 course_name: document.course_name.clone(),
                 filename: document.filename.clone(),
-                relative_path: record
-                    .as_ref()
-                    .map(|record| record.relative_path.clone())
+                relative_path: found
+                    .map(|file| file.relative_path)
+                    .or_else(|| record.map(|record| record.relative_path))
                     .unwrap_or_else(|| layout.relative_path(&document)),
                 ev_path,
                 source: document.source,

@@ -2473,9 +2473,78 @@ function DownloadsView({
     void load();
   }, [load, status?.libraryRoot, status?.documents]);
 
-  const pending = items.filter(
-    (item) => item.action === "NEW" || item.action === "UPDATE" || item.action === "MISSING",
+  const pending = useMemo(
+    () =>
+      items.filter(
+        (item) => item.action === "NEW" || item.action === "UPDATE" || item.action === "MISSING",
+      ),
+    [items],
   );
+
+  interface PendingFolderNode {
+    name: string;
+    path: string;
+    children: PendingFolderNode[];
+    files: PlanItemDto[];
+    totalCount: number;
+  }
+
+  const { rootTree, allFolderPaths } = useMemo(() => {
+    const build = (
+      list: PlanItemDto[],
+      depth: number,
+      prefix: string,
+    ): { children: PendingFolderNode[]; files: PlanItemDto[] } => {
+      const byDir = new Map<string, PlanItemDto[]>();
+      const direct: PlanItemDto[] = [];
+      for (const item of list) {
+        const parts = item.relativePath.split("/").filter(Boolean);
+        if (parts.length - 1 <= depth) {
+          direct.push(item);
+        } else {
+          const seg = parts[depth]!;
+          const bucket = byDir.get(seg);
+          if (bucket) bucket.push(item);
+          else byDir.set(seg, [item]);
+        }
+      }
+      const children: PendingFolderNode[] = Array.from(byDir.entries())
+        .sort(([a], [b]) => a.localeCompare(b, "es"))
+        .map(([name, subItems]) => {
+          const path = prefix ? `${prefix}/${name}` : name;
+          const sub = build(subItems, depth + 1, path);
+          return {
+            name,
+            path,
+            children: sub.children,
+            files: sub.files.sort((a, b) => a.filename.localeCompare(b.filename, "es")),
+            totalCount: subItems.length,
+          };
+        });
+      return { children, files: direct };
+    };
+    const tree = build(pending, 0, "");
+    const paths: string[] = [];
+    const collect = (nodes: PendingFolderNode[]) => {
+      for (const node of nodes) {
+        paths.push(node.path);
+        collect(node.children);
+      }
+    };
+    collect(tree.children);
+    return { rootTree: tree, allFolderPaths: paths };
+  }, [pending]);
+
+  const [openDirs, setOpenDirs] = useState<Set<string>>(() => new Set());
+
+  const toggleDir = (path: string) => {
+    setOpenDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
 
   const downloadAll = async () => {
     const count = await run("Descargando pendientes…", () => api.downloadPending());
@@ -2495,11 +2564,75 @@ function DownloadsView({
     }
   };
 
+  const renderFolder = (node: PendingFolderNode, depth: number): JSX.Element => {
+    const isOpen = openDirs.has(node.path);
+    return (
+      <div key={node.path}>
+        <div
+          className="tree-node"
+          style={{ paddingLeft: 8 + depth * 18, paddingTop: 7, paddingBottom: 7 }}
+          onClick={() => toggleDir(node.path)}
+        >
+          <span className="muted" style={{ width: 14, textAlign: "center", flexShrink: 0 }}>
+            {isOpen ? "▾" : "▸"}
+          </span>
+          <span className="entry-icon folder">
+            <FolderSvg />
+          </span>
+          <span className="entry-title">{node.name}</span>
+          <span className="tree-count">{node.totalCount}</span>
+        </div>
+        {isOpen && (
+          <div>
+            {node.children.map((child) => renderFolder(child, depth + 1))}
+            {node.files.map((item) => (
+              <div
+                key={item.key}
+                className="row"
+                style={{
+                  padding: "6px 12px",
+                  paddingLeft: 28 + (depth + 1) * 18,
+                  borderTop: "1px solid var(--border)",
+                }}
+              >
+                <FileSvg filename={item.filename} />
+                <span className="entry-title" style={{ flex: 1, minWidth: 0 }}>
+                  {item.filename}
+                </span>
+                <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
+                <button
+                  className="primary sm"
+                  onClick={() => void downloadOne(item.key)}
+                  disabled={!!busy}
+                >
+                  Descargar
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <section className="content">
       <div className="content-narrow">
         <div className="toolbar">
           <h2 style={{ margin: 0, fontSize: 17 }}>Descargas pendientes ({pending.length})</h2>
+          {allFolderPaths.length > 0 && (
+            <>
+              <button
+                className="ghost sm"
+                onClick={() => setOpenDirs(new Set(allFolderPaths))}
+              >
+                Expandir todo
+              </button>
+              <button className="ghost sm" onClick={() => setOpenDirs(new Set())}>
+                Colapsar todo
+              </button>
+            </>
+          )}
           <div className="spacer" />
           <button className="ghost sm" onClick={() => void load()} disabled={!!busy}>
             Recargar
@@ -2515,40 +2648,28 @@ function DownloadsView({
             <p>No hay descargas pendientes en este momento.</p>
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Documento</th>
-                  <th>Asignatura</th>
-                  <th>Motivo</th>
-                  <th style={{ textAlign: "right" }}>Acción</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pending.map((item) => (
-                  <tr key={item.key}>
-                    <td>
-                      <div className="filename">{item.filename}</div>
-                      <div className="subpath">{item.relativePath}</div>
-                    </td>
-                    <td className="muted">{item.courseName}</td>
-                    <td>
-                      <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
-                    </td>
-                    <td style={{ textAlign: "right" }}>
-                      <button
-                        className="primary sm"
-                        onClick={() => void downloadOne(item.key)}
-                        disabled={!!busy}
-                      >
-                        Descargar
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="explorer-list">
+            {rootTree.children.map((node) => renderFolder(node, 0))}
+            {rootTree.files.map((item) => (
+              <div
+                key={item.key}
+                className="row"
+                style={{ padding: "6px 12px", borderTop: "1px solid var(--border)" }}
+              >
+                <FileSvg filename={item.filename} />
+                <span className="entry-title" style={{ flex: 1, minWidth: 0 }}>
+                  {item.filename}
+                </span>
+                <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
+                <button
+                  className="primary sm"
+                  onClick={() => void downloadOne(item.key)}
+                  disabled={!!busy}
+                >
+                  Descargar
+                </button>
+              </div>
+            ))}
           </div>
         )}
       </div>
