@@ -53,9 +53,44 @@ function joinPath(root: string, relative: string): string {
 
 function FolderSvg() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z" />
     </svg>
+  );
+}
+
+function HomeSvg() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12 3 3 10.5V21h6v-6h6v6h6V10.5L12 3z" />
+    </svg>
+  );
+}
+
+function fileCategory(filename: string): "pdf" | "archive" | "doc" | "other" {
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "pdf") return "pdf";
+  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) return "archive";
+  if (["doc", "docx", "odt", "ppt", "pptx", "xls", "xlsx", "txt", "md"].includes(ext)) return "doc";
+  return "other";
+}
+
+function fileTypeLabel(filename: string): string {
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "pdf") return "Documento PDF";
+  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) return `Archivo ${ext.toUpperCase()}`;
+  if (ext) return `Documento ${ext.toUpperCase()}`;
+  return "Documento";
+}
+
+function FileSvg({ filename }: { filename: string }) {
+  const cat = fileCategory(filename);
+  return (
+    <span className={`entry-icon ${cat}`} aria-hidden="true">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm1 7V3.5L18.5 7H15z" />
+      </svg>
+    </span>
   );
 }
 
@@ -325,8 +360,33 @@ function LibraryView({
   const [plan, setPlan] = useState<PlanItemDto[]>([]);
   const [filter, setFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<LibraryFilter>("all");
-  const [currentDir, setCurrentDir] = useState<string>("");
+  const [history, setHistory] = useState<string[]>([""]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const currentDir = history[historyIndex] ?? "";
   const [showStructure, setShowStructure] = useState(false);
+
+  const navigateTo = useCallback(
+    (dir: string) => {
+      setHistory((prev) => {
+        const current = prev[historyIndex] ?? "";
+        if (current === dir) return prev;
+        const next = prev.slice(0, historyIndex + 1);
+        next.push(dir);
+        setHistoryIndex(next.length - 1);
+        return next;
+      });
+    },
+    [historyIndex],
+  );
+
+  const canGoBack = historyIndex > 0;
+  const canGoForward = historyIndex < history.length - 1;
+  const goBack = () => {
+    if (canGoBack) setHistoryIndex((i) => i - 1);
+  };
+  const goForward = () => {
+    if (canGoForward) setHistoryIndex((i) => i + 1);
+  };
 
   const [template, setTemplate] = useState(status?.layout.template ?? "{asignatura}/{ruta}");
   const [ignoreText, setIgnoreText] = useState(
@@ -528,26 +588,19 @@ function LibraryView({
     }
   };
 
-  const goUp = () => {
-    if (!currentDir) return;
-    const parts = currentDir.split("/").filter(Boolean);
-    parts.pop();
-    setCurrentDir(parts.join("/"));
-  };
-
   return (
     <div className="split">
       <aside className="sidebar">
         <h3>Explorador</h3>
         <div
           className={`tree-node ${currentDir === "" ? "selected" : ""}`}
-          onClick={() => setCurrentDir("")}
+          onClick={() => navigateTo("")}
         >
           <span className="tree-label">Biblioteca</span>
           <span className="tree-count">{plan.length}</span>
         </div>
         {tree ? (
-          <TreeDir node={tree} selected={currentDir} onSelect={setCurrentDir} />
+          <TreeDir node={tree} selected={currentDir} onSelect={navigateTo} />
         ) : (
           <p className="muted" style={{ padding: "8px", fontSize: 12.5 }}>
             {status?.libraryRoot
@@ -566,7 +619,7 @@ function LibraryView({
                   <div
                     key={course.id}
                     className={`tree-node ${currentDir === folderName ? "selected" : ""}`}
-                    onClick={() => setCurrentDir(folderName)}
+                    onClick={() => navigateTo(folderName)}
                     title={folderName}
                   >
                     <span className="tree-label">{folderName}</span>
@@ -582,36 +635,48 @@ function LibraryView({
 
       <section className="content">
         <div className="breadcrumbs">
-          <button
-            className="ghost sm"
-            onClick={goUp}
-            disabled={!currentDir}
-            title="Subir un nivel"
-          >
-            ↑
-          </button>
-          <button
-            className={`crumb ${currentDir === "" ? "active" : ""}`}
-            onClick={() => setCurrentDir("")}
-          >
-            Biblioteca
-          </button>
-          {breadcrumbs.map((segment, index) => {
-            const path = breadcrumbs.slice(0, index + 1).join("/");
-            const isLast = index === breadcrumbs.length - 1;
-            return (
-              <span key={path} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <span className="crumb-sep">/</span>
-                <button
-                  className={`crumb ${isLast ? "active" : ""}`}
-                  onClick={() => setCurrentDir(path)}
-                >
-                  {segment}
-                </button>
-              </span>
-            );
-          })}
-          <div className="spacer" />
+          <div className="nav-arrows">
+            <button
+              className="nav-arrow"
+              onClick={goBack}
+              disabled={!canGoBack}
+              title="Atrás"
+            >
+              ‹
+            </button>
+            <button
+              className="nav-arrow"
+              onClick={goForward}
+              disabled={!canGoForward}
+              title="Adelante"
+            >
+              ›
+            </button>
+          </div>
+          <div className="pathbar">
+            <button
+              className={`crumb ${currentDir === "" ? "active" : ""}`}
+              onClick={() => navigateTo("")}
+            >
+              <HomeSvg />
+              <span>Biblioteca</span>
+            </button>
+            {breadcrumbs.map((segment, index) => {
+              const path = breadcrumbs.slice(0, index + 1).join("/");
+              const isLast = index === breadcrumbs.length - 1;
+              return (
+                <span key={path} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                  <span className="crumb-sep">/</span>
+                  <button
+                    className={`crumb ${isLast ? "active" : ""}`}
+                    onClick={() => navigateTo(path)}
+                  >
+                    {segment}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
           {status?.libraryRoot && (
             <button
               className="ghost sm"
@@ -766,28 +831,6 @@ function LibraryView({
           </button>
         </div>
 
-        {subfolders.length > 0 && (
-          <div className="folder-grid">
-            {subfolders.map((folder) => (
-              <button
-                key={folder.path}
-                className="folder-tile"
-                onClick={() => setCurrentDir(folder.path)}
-              >
-                <span className="folder-icon">
-                  <FolderSvg />
-                </span>
-                <span className="folder-meta">
-                  <div className="folder-name">{folder.name}</div>
-                  <div className="folder-sub">
-                    {folder.count} {folder.count === 1 ? "archivo" : "archivos"}
-                  </div>
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-
         {files.length === 0 && subfolders.length === 0 ? (
           <div className="empty">
             <h3>{plan.length === 0 ? "Tu biblioteca está lista para empezar" : "Carpeta vacía"}</h3>
@@ -803,74 +846,107 @@ function LibraryView({
             )}
           </div>
         ) : (
-          files.length > 0 && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Archivo</th>
-                    <th>Asignatura</th>
-                    <th>Tamaño</th>
-                    <th>Estado</th>
-                    <th style={{ textAlign: "right" }}>Acción</th>
+          <div className="explorer-list">
+            <table className="explorer-table">
+              <thead>
+                <tr>
+                  <th>Nombre</th>
+                  <th style={{ width: 120 }}>Tamaño</th>
+                  <th style={{ width: 150 }}>Tipo</th>
+                  <th style={{ width: 140 }}>Estado</th>
+                  <th style={{ textAlign: "right", width: 170 }} />
+                </tr>
+              </thead>
+              <tbody>
+                {subfolders.map((folder) => (
+                  <tr
+                    key={`dir:${folder.path}`}
+                    className="explorer-row clickable"
+                    onClick={() => navigateTo(folder.path)}
+                  >
+                    <td>
+                      <div className="entry-name-cell">
+                        <span className="entry-icon folder">
+                          <FolderSvg />
+                        </span>
+                        <span className="entry-title">{folder.name}</span>
+                      </div>
+                    </td>
+                    <td className="muted">
+                      {folder.count} {folder.count === 1 ? "elemento" : "elementos"}
+                    </td>
+                    <td className="muted">Carpeta</td>
+                    <td />
+                    <td />
                   </tr>
-                </thead>
-                <tbody>
-                  {files.map((item) => {
-                    const availableLabel =
-                      item.action === "UNAVAILABLE" && item.availableFrom
-                        ? `Disponible ${formatAvailableDate(item.availableFrom)}`
-                        : labelFor(item.action);
-                    return (
-                      <tr key={item.key}>
-                        <td>
-                          <div className="filename">{item.filename}</div>
-                          {isSearching && <div className="subpath">{item.relativePath}</div>}
-                        </td>
-                        <td className="muted">{item.courseName}</td>
-                        <td className="muted mono">{formatBytes(item.size)}</td>
-                        <td>
-                          <span className={`status ${item.action}`}>{availableLabel}</span>
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            {(item.action === "NEW" ||
-                              item.action === "UPDATE" ||
-                              item.action === "MISSING") && (
-                              <button
-                                className="primary sm"
-                                onClick={() => void downloadOne(item.key)}
-                                disabled={!!busy}
-                              >
-                                Descargar
-                              </button>
-                            )}
-                            {item.action === "PRESENT" && status?.libraryRoot && (
-                              <>
-                                <button
-                                  className="sm"
-                                  onClick={() => void openFile(item.relativePath, false)}
-                                >
-                                  Abrir
-                                </button>
-                                <button
-                                  className="ghost sm"
-                                  onClick={() => void openFile(item.relativePath, true)}
-                                  title="Mostrar en el explorador de archivos"
-                                >
-                                  Carpeta
-                                </button>
-                              </>
-                            )}
+                ))}
+                {files.map((item) => {
+                  const availableLabel =
+                    item.action === "UNAVAILABLE" && item.availableFrom
+                      ? `Disponible ${formatAvailableDate(item.availableFrom)}`
+                      : labelFor(item.action);
+                  return (
+                    <tr
+                      key={item.key}
+                      className={`explorer-row ${item.action === "PRESENT" ? "clickable" : ""}`}
+                      onDoubleClick={() => {
+                        if (item.action === "PRESENT" && status?.libraryRoot) {
+                          void openFile(item.relativePath, false);
+                        }
+                      }}
+                    >
+                      <td>
+                        <div className="entry-name-cell">
+                          <FileSvg filename={item.filename} />
+                          <div style={{ minWidth: 0 }}>
+                            <div className="entry-title">{item.filename}</div>
+                            {isSearching && <div className="subpath">{item.relativePath}</div>}
                           </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )
+                        </div>
+                      </td>
+                      <td className="muted mono">{formatBytes(item.size)}</td>
+                      <td className="muted">{fileTypeLabel(item.filename)}</td>
+                      <td>
+                        <span className={`status ${item.action}`}>{availableLabel}</span>
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          {(item.action === "NEW" ||
+                            item.action === "UPDATE" ||
+                            item.action === "MISSING") && (
+                            <button
+                              className="primary sm"
+                              onClick={() => void downloadOne(item.key)}
+                              disabled={!!busy}
+                            >
+                              Descargar
+                            </button>
+                          )}
+                          {item.action === "PRESENT" && status?.libraryRoot && (
+                            <>
+                              <button
+                                className="sm"
+                                onClick={() => void openFile(item.relativePath, false)}
+                              >
+                                Abrir
+                              </button>
+                              <button
+                                className="ghost sm"
+                                onClick={() => void openFile(item.relativePath, true)}
+                                title="Mostrar en el explorador de archivos"
+                              >
+                                Carpeta
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>
