@@ -2903,6 +2903,17 @@ function DownloadsView({
     });
   };
 
+  const downloadFolder = async (node: PendingFolderNode) => {
+    await run(`Descargando «${node.name}» (${node.items.length})…`, async () => {
+      for (const item of node.items) {
+        await api.downloadOne(item.key);
+      }
+      notify(`Descargados ${node.items.length} documentos de «${node.name}».`);
+      await load();
+      await refreshStatus();
+    });
+  };
+
   const renderFolder = (node: PendingFolderNode, depth: number): JSX.Element => {
     const isOpen = openDirs.has(node.path);
     return (
@@ -2930,6 +2941,17 @@ function DownloadsView({
             title="Ignorar toda esta carpeta"
           >
             Ignorar
+          </button>
+          <button
+            className="primary sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              void downloadFolder(node);
+            }}
+            disabled={!!busy}
+            title="Descargar toda esta carpeta"
+          >
+            Descargar
           </button>
         </div>
         {isOpen && (
