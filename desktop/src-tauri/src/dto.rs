@@ -1,0 +1,82 @@
+//! Tipos que viajan entre Rust y la interfaz (JSON en camelCase).
+
+use serde::{Deserialize, Serialize};
+
+use ussync_core::layout::LibraryLayout;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDto {
+    pub id: String,
+    pub display_name: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutDto {
+    pub template: String,
+    #[serde(default)]
+    pub ignore_segments: Vec<String>,
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+}
+
+impl From<LibraryLayout> for LayoutDto {
+    fn from(layout: LibraryLayout) -> Self {
+        Self {
+            template: layout.template,
+            ignore_segments: layout.ignore_segments,
+            max_depth: layout.max_depth,
+        }
+    }
+}
+
+impl From<LayoutDto> for LibraryLayout {
+    fn from(dto: LayoutDto) -> Self {
+        LibraryLayout {
+            template: dto.template,
+            ignore_segments: dto.ignore_segments,
+            max_depth: dto.max_depth,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusDto {
+    pub account: Option<AccountDto>,
+    pub device_id: String,
+    pub library_root: Option<String>,
+    pub layout: LayoutDto,
+    pub documents: usize,
+    pub courses: usize,
+    pub downloaded: usize,
+    pub pending: usize,
+    pub session_ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseDto {
+    pub id: String,
+    pub name: String,
+    pub folder: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeDirDto {
+    pub name: String,
+    pub path: String,
+    pub directories: Vec<TreeDirDto>,
+    pub files: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResultDto {
+    pub documents: usize,
+    pub courses: usize,
+}

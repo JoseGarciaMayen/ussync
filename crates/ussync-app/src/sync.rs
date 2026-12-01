@@ -49,6 +49,7 @@ pub enum PlanAction {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlanItem {
     pub key: String,
     pub course_id: String,
@@ -383,6 +384,7 @@ impl SyncEngine {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReorganizeEntry {
     pub key: String,
     pub from: String,
@@ -390,6 +392,7 @@ pub struct ReorganizeEntry {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReorganizeSummary {
     pub planned: usize,
     pub moved: usize,

@@ -1,0 +1,114 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type Source = "EV" | "SEVIUS";
+
+export interface LayoutDto {
+  template: string;
+  ignoreSegments: string[];
+  maxDepth: number | null;
+}
+
+export interface AccountDto {
+  id: string;
+  displayName: string;
+  source: string;
+}
+
+export interface StatusDto {
+  account: AccountDto | null;
+  deviceId: string;
+  libraryRoot: string | null;
+  layout: LayoutDto;
+  documents: number;
+  courses: number;
+  downloaded: number;
+  pending: number;
+  sessionOk: boolean;
+}
+
+export interface CourseDto {
+  id: string;
+  name: string;
+  folder: string | null;
+  selected: boolean;
+}
+
+export type PlanAction =
+  | "NEW"
+  | "UPDATE"
+  | "PRESENT"
+  | "UNAVAILABLE"
+  | "MISSING";
+
+export interface PlanItemDto {
+  key: string;
+  courseId: string;
+  courseName: string;
+  filename: string;
+  relativePath: string;
+  source: Source;
+  revision: string | null;
+  size: number | null;
+  action: PlanAction;
+  present: boolean;
+  availableFrom: string | null;
+}
+
+export interface ReconcileSummaryDto {
+  relinked: number;
+  missing: number;
+  cleared: number;
+  present: number;
+}
+
+export interface ReorganizeEntryDto {
+  key: string;
+  from: string;
+  to: string;
+}
+
+export interface ReorganizeSummaryDto {
+  planned: number;
+  moved: number;
+  skipped: number;
+  entries: ReorganizeEntryDto[];
+}
+
+export interface TreeDirDto {
+  name: string;
+  path: string;
+  directories: TreeDirDto[];
+  files: number;
+}
+
+export interface ScanResultDto {
+  documents: number;
+  courses: number;
+}
+
+export const api = {
+  status: () => invoke<StatusDto>("status"),
+  login: () => invoke<StatusDto>("login"),
+  logout: () => invoke<void>("logout"),
+  verifySession: () => invoke<boolean>("verify_session"),
+  refreshCourses: () => invoke<CourseDto[]>("refresh_courses"),
+  listCourses: () => invoke<CourseDto[]>("list_courses"),
+  setCourseFolder: (id: string, folder: string | null) =>
+    invoke<void>("set_course_folder", { id, folder }),
+  setCourseSelected: (id: string, selected: boolean) =>
+    invoke<void>("set_course_selected", { id, selected }),
+  scan: () => invoke<ScanResultDto>("scan"),
+  plan: () => invoke<PlanItemDto[]>("plan"),
+  reconcile: () => invoke<ReconcileSummaryDto>("reconcile"),
+  downloadPending: () => invoke<number>("download_pending"),
+  downloadOne: (key: string) => invoke<void>("download_one", { key }),
+  getLayout: () => invoke<LayoutDto>("get_layout"),
+  setLayout: (layout: LayoutDto) => invoke<void>("set_layout", { layout }),
+  previewLayout: (template: string) => invoke<string[]>("preview_layout", { template }),
+  pickLibraryRoot: () => invoke<string | null>("pick_library_root"),
+  setLibraryRoot: (path: string) => invoke<StatusDto>("set_library_root", { path }),
+  reorganize: (apply: boolean) => invoke<ReorganizeSummaryDto>("reorganize", { apply }),
+  tree: () => invoke<TreeDirDto | null>("tree"),
+  openPath: (path: string) => invoke<void>("open_path", { path }),
+  revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+};

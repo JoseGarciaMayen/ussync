@@ -4,6 +4,7 @@ members = [
     "crates/ussync-core",
     "crates/ussync-net",
     "crates/ussync-app",
+    "desktop/src-tauri",
 ]
 
 [workspace.package]
