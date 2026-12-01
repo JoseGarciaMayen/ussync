@@ -64,6 +64,9 @@ pub async fn status(state: State<'_, AppState>) -> CommandResult<StatusDto> {
 #[tauri::command]
 pub async fn login(state: State<'_, AppState>) -> CommandResult<StatusDto> {
     let profile_dir = state.data_dir.join("login-profile");
+    if state.session_ok() {
+        let _ = std::fs::remove_dir_all(&profile_dir);
+    }
     let cookies = login::interactive_login(&profile_dir, Duration::from_secs(300))
         .await
         .map_err(|error| error.to_string())?;
@@ -103,6 +106,7 @@ pub async fn login(state: State<'_, AppState>) -> CommandResult<StatusDto> {
 #[tauri::command]
 pub async fn logout(state: State<'_, AppState>) -> CommandResult<()> {
     state.set_session_state("EXPIRED");
+    let _ = std::fs::remove_dir_all(state.data_dir.join("login-profile"));
     if let Some(account_id) = state.account_id() {
         let _ = state
             .store
