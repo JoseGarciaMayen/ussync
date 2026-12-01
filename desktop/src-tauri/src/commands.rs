@@ -279,10 +279,15 @@ pub async fn scan(state: State<'_, AppState>) -> CommandResult<ScanResultDto> {
 
 #[tauri::command]
 pub async fn plan(state: State<'_, AppState>) -> CommandResult<Vec<ussync_app::sync::PlanItem>> {
-    let Some(engine) = state.library_root().and_then(|root| state.engine(&root)) else {
-        return Ok(Vec::new());
-    };
-    engine.plan().map_err(|error| error.to_string())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(engine) = state.library_root().and_then(|root| state.engine(&root)) else {
+            return Ok(Vec::new());
+        };
+        engine.plan().map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -458,20 +463,25 @@ pub async fn reorganize(
 
 #[tauri::command]
 pub async fn tree(state: State<'_, AppState>) -> CommandResult<Option<TreeDirDto>> {
-    let Some(root) = state.library_root() else {
-        return Ok(None);
-    };
-    let index = match state.engine(&root) {
-        Some(engine) => engine.index().map_err(|error| error.to_string())?,
-        None => ussync_core::index::LibraryIndex::scan(&root).map_err(|error| error.to_string())?,
-    };
-    Ok(Some(TreeDirDto {
-        name: String::new(),
-        path: String::new(),
-        directories: build_tree(&index, ""),
-        files: index.file_count_in(""),
-        file_items: files_in(&index, ""),
-    }))
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(root) = state.library_root() else {
+            return Ok(None);
+        };
+        let index = match state.engine(&root) {
+            Some(engine) => engine.index().map_err(|error| error.to_string())?,
+            None => ussync_core::index::LibraryIndex::scan(&root).map_err(|error| error.to_string())?,
+        };
+        Ok(Some(TreeDirDto {
+            name: String::new(),
+            path: String::new(),
+            directories: build_tree(&index, ""),
+            files: index.file_count_in(""),
+            file_items: files_in(&index, ""),
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn files_in(index: &ussync_core::index::LibraryIndex, parent: &str) -> Vec<TreeFileDto> {

@@ -1,6 +1,6 @@
 //! Orquestación: reconciliar la biblioteca, planificar descargas y publicarlas.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -254,6 +254,14 @@ impl SyncEngine {
         let index = self.index()?;
         let reconciler = Reconciler::new(&index);
         let rules = self.rules();
+        let effective = self.manifest().effective_config().ok();
+        let mut layouts: HashMap<String, LibraryLayout> = HashMap::new();
+        let records: HashMap<String, ussync_core::model::DownloadRecord> = self
+            .store
+            .records()?
+            .into_iter()
+            .map(|record| (record.document_key.clone(), record))
+            .collect();
         let all_courses = self.store.courses(&self.account_id)?;
         let has_courses = !all_courses.is_empty();
         let selected_courses: HashSet<String> = all_courses
@@ -268,9 +276,17 @@ impl SyncEngine {
             if has_courses && !selected_courses.contains(&document.course_id) {
                 continue;
             }
-            let layout = self.layout_for(&document.course_id);
+            let layout = layouts
+                .entry(document.course_id.clone())
+                .or_insert_with(|| {
+                    effective
+                        .as_ref()
+                        .map(|sheet| sheet.config.layout_for(&document.course_id))
+                        .unwrap_or_default()
+                })
+                .clone();
             let ev_path = document.path.join("/");
-            let record = self.store.latest_record(&document.key)?;
+            let record = records.get(&document.key).cloned();
             let found = reconciler
                 .find(
                     &document,

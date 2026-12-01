@@ -466,12 +466,29 @@ function LibraryView({
   }, [notify]);
 
   useEffect(() => {
-    void load();
-    const onFocus = () => void load();
+    if (!status?.libraryRoot) {
+      setTree(null);
+      setPlan([]);
+      return;
+    }
+    let inFlight = false;
+    const syncView = async (withStatus: boolean) => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await load();
+        if (withStatus) {
+          await refreshStatus();
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    void syncView(false);
+    const onFocus = () => void syncView(false);
     window.addEventListener("focus", onFocus);
     const timer = window.setInterval(() => {
-      void load();
-      void refreshStatus();
+      void syncView(true);
     }, 5000);
     return () => {
       window.removeEventListener("focus", onFocus);
