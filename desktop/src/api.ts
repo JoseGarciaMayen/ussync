@@ -2,11 +2,17 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type Source = "EV" | "SEVIUS";
 
+export interface FolderLinkDto {
+  from: string;
+  to: string;
+}
+
 export interface LayoutDto {
   template: string;
   ignoreSegments: string[];
   maxDepth: number | null;
   flattenPrefixes: string[];
+  folderLinks: FolderLinkDto[];
 }
 
 export interface AccountDto {
@@ -139,5 +145,8 @@ export const api = {
   createLibraryDir: (parent: string, name: string) =>
     invoke<void>("create_library_dir", { parent, name }),
   deleteLibraryEntry: (path: string) => invoke<void>("delete_library_entry", { path }),
-  flattenLibraryDir: (dir: string) => invoke<number>("flatten_library_dir", { dir }),
+  flattenLibraryDir: (dir: string, subdirs: string[], removeEmpty: boolean) =>
+    invoke<number>("flatten_library_dir", { dir, subdirs, removeEmpty }),
+  linkLibraryDirs: (sources: string[], targetDir: string, removeEmpty: boolean) =>
+    invoke<number>("link_library_dirs", { sources, targetDir, removeEmpty }),
 };

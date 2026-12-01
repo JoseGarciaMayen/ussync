@@ -431,18 +431,30 @@ impl SyncEngine {
             failed: Vec::new(),
             skipped: 0,
         };
+        let mut pending_docs = Vec::new();
         for item in plan {
             if !matches!(item.action, PlanAction::New | PlanAction::Update) {
                 report.skipped += 1;
                 continue;
             }
-            let Some(document) = self.store.document(&item.key)? else {
-                continue;
-            };
-            on_progress(&item.key, item.action);
-            match self.download_ev(client, user, &document, temp_dir).await {
+            if let Some(document) = self.store.document(&item.key)? {
+                pending_docs.push((document, item.action, item.filename));
+            }
+        }
+        use futures::stream::{self, StreamExt};
+        let results = stream::iter(pending_docs)
+            .map(|(document, action, filename)| async move {
+                on_progress(&document.key, action);
+                let res = self.download_ev(client, user, &document, temp_dir).await;
+                (filename, res)
+            })
+            .buffer_unordered(4)
+            .collect::<Vec<_>>()
+            .await;
+        for (filename, res) in results {
+            match res {
                 Ok(_) => report.downloaded += 1,
-                Err(error) => report.failed.push((item.filename, error.to_string())),
+                Err(error) => report.failed.push((filename, error.to_string())),
             }
         }
         Ok(report)

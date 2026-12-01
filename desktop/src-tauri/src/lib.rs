@@ -48,6 +48,7 @@ pub fn run() {
             commands::create_library_dir,
             commands::delete_library_entry,
             commands::flatten_library_dir,
+            commands::link_library_dirs,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar USSync");

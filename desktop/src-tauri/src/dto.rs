@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use ussync_core::layout::LibraryLayout;
+use ussync_core::layout::{FolderLink, LibraryLayout};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +10,13 @@ pub struct AccountDto {
     pub id: String,
     pub display_name: String,
     pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderLinkDto {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +29,8 @@ pub struct LayoutDto {
     pub max_depth: Option<usize>,
     #[serde(default)]
     pub flatten_prefixes: Vec<String>,
+    #[serde(default)]
+    pub folder_links: Vec<FolderLinkDto>,
 }
 
 impl From<LibraryLayout> for LayoutDto {
@@ -31,6 +40,14 @@ impl From<LibraryLayout> for LayoutDto {
             ignore_segments: layout.ignore_segments,
             max_depth: layout.max_depth,
             flatten_prefixes: layout.flatten_prefixes,
+            folder_links: layout
+                .folder_links
+                .into_iter()
+                .map(|link| FolderLinkDto {
+                    from: link.from,
+                    to: link.to,
+                })
+                .collect(),
         }
     }
 }
@@ -42,6 +59,14 @@ impl From<LayoutDto> for LibraryLayout {
             ignore_segments: dto.ignore_segments,
             max_depth: dto.max_depth,
             flatten_prefixes: dto.flatten_prefixes,
+            folder_links: dto
+                .folder_links
+                .into_iter()
+                .map(|link| FolderLink {
+                    from: link.from,
+                    to: link.to,
+                })
+                .collect(),
         }
     }
 }

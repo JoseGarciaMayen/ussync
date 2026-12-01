@@ -381,9 +381,21 @@ function LibraryView({
     | { kind: "mkdir" }
     | { kind: "rename"; path: string; currentName: string }
     | { kind: "move"; path: string; currentName: string }
-    | { kind: "delete"; path: string; currentName: string; isDir: boolean }
+    | { kind: "flatten"; options: string[]; selected: string[]; removeEmpty: boolean }
+    | {
+        kind: "link";
+        options: string[];
+        selectedSources: string[];
+        targetDir: string;
+        removeEmpty: boolean;
+      }
     | null
   >(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    entry: { path: string; name: string; isDir: boolean } | null;
+  } | null>(null);
   const [modalInput, setModalInput] = useState("");
 
   const navigateTo = useCallback(
@@ -630,6 +642,7 @@ function LibraryView({
       ignoreSegments: parsedIgnore,
       maxDepth: status?.layout.maxDepth ?? null,
       flattenPrefixes: status?.layout.flattenPrefixes ?? [],
+      folderLinks: status?.layout.folderLinks ?? [],
     };
     const saved = await run("Guardando estructura…", () => api.setLayout(layout));
     if (saved === null) return;
@@ -682,6 +695,25 @@ function LibraryView({
     [run, notify, load, refreshStatus],
   );
 
+  const handleDelete = useCallback(
+    async (path: string, name: string) => {
+      const res = await run("Moviendo a la Papelera…", () => api.deleteLibraryEntry(path));
+      if (res !== null) {
+        notify(`Movido a la Papelera: «${name}».`);
+        setSelectedEntry((prev) => (prev?.path === path ? null : prev));
+        await load();
+        await refreshStatus();
+      }
+    },
+    [run, notify, load, refreshStatus],
+  );
+
+  useEffect(() => {
+    const closeMenu = () => setContextMenu(null);
+    window.addEventListener("click", closeMenu);
+    return () => window.removeEventListener("click", closeMenu);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -719,42 +751,82 @@ function LibraryView({
         });
       } else if (event.key === "Delete" && selectedEntry) {
         event.preventDefault();
-        setActionModal({
-          kind: "delete",
-          path: selectedEntry.path,
-          currentName: selectedEntry.name,
-          isDir: selectedEntry.isDir,
-        });
+        void handleDelete(selectedEntry.path, selectedEntry.name);
       } else if (event.key === "Escape") {
         setClipboard(null);
         setSelectedEntry(null);
         setActionModal(null);
+        setContextMenu(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedEntry, clipboard, currentDir, handleMove, handleCopy, notify]);
+  }, [selectedEntry, clipboard, currentDir, handleMove, handleCopy, handleDelete, notify]);
 
-  const handleFlattenHere = async () => {
-    if (!currentDir) return;
-    const moved = await run("Aplanando subcarpetas…", () => api.flattenLibraryDir(currentDir));
-    if (moved !== null) {
-      notify(
-        `Subcarpetas aplanadas en «${currentDir}» (${moved} archivos movidos). Las próximas descargas seguirán esta regla.`,
-      );
-      await load();
-      await refreshStatus();
-    }
+  const openFlattenSelector = () => {
+    if (!currentDir || subfolders.length === 0) return;
+    const options = subfolders.map((folder) => folder.name);
+    setActionModal({
+      kind: "flatten",
+      options,
+      selected: options.filter(
+        (name) => !name.toLowerCase().includes("exámen") && !name.toLowerCase().includes("examen"),
+      ),
+      removeEmpty: true,
+    });
+  };
+
+  const openLinkSelector = (prefillSource?: string) => {
+    const options = subfolders.map((folder) => folder.path);
+    const initialSources = prefillSource
+      ? [prefillSource]
+      : currentDir
+        ? [currentDir]
+        : options.slice(0, 1);
+    const parentPrefix = currentDir.split("/")[0] ?? "";
+    setActionModal({
+      kind: "link",
+      options: prefillSource && !options.includes(prefillSource) ? [prefillSource, ...options] : options,
+      selectedSources: initialSources,
+      targetDir: parentPrefix ? `${parentPrefix}/Teoria` : "Teoria",
+      removeEmpty: true,
+    });
   };
 
   const submitActionModal = async () => {
     if (!actionModal) return;
-    if (actionModal.kind === "delete") {
-      const res = await run("Eliminando…", () => api.deleteLibraryEntry(actionModal.path));
-      if (res !== null) {
-        notify(`Eliminado «${actionModal.currentName}».`);
+    if (actionModal.kind === "flatten") {
+      if (actionModal.selected.length === 0) {
+        notify("Selecciona al menos una subcarpeta.", true);
+        return;
+      }
+      const moved = await run("Aplanando subcarpetas…", () =>
+        api.flattenLibraryDir(currentDir, actionModal.selected, actionModal.removeEmpty),
+      );
+      if (moved !== null) {
+        notify(
+          `Aplanadas ${actionModal.selected.length} subcarpetas (${moved} archivos movidos). Las próximas descargas seguirán esta regla.`,
+        );
         setActionModal(null);
-        setSelectedEntry(null);
+        await load();
+        await refreshStatus();
+      }
+      return;
+    }
+    if (actionModal.kind === "link") {
+      const target = actionModal.targetDir.trim();
+      if (actionModal.selectedSources.length === 0 || !target) {
+        notify("Elige al menos una carpeta origen y un destino.", true);
+        return;
+      }
+      const moved = await run("Enlazando carpetas…", () =>
+        api.linkLibraryDirs(actionModal.selectedSources, target, actionModal.removeEmpty),
+      );
+      if (moved !== null) {
+        notify(
+          `Enlazadas ${actionModal.selectedSources.length} carpetas hacia «${target}» (${moved} archivos movidos).`,
+        );
+        setActionModal(null);
         await load();
         await refreshStatus();
       }
@@ -832,7 +904,14 @@ function LibraryView({
         )}
       </aside>
 
-      <section className="content">
+      <section
+        className="content"
+        onContextMenu={(e) => {
+          if (!status?.libraryRoot) return;
+          e.preventDefault();
+          setContextMenu({ x: e.clientX, y: e.clientY, entry: null });
+        }}
+      >
         <div className="breadcrumbs">
           <div className="nav-arrows">
             <button
@@ -908,14 +987,24 @@ function LibraryView({
               );
             })}
           </div>
-          {currentDir && (
+          {currentDir && subfolders.length > 0 && (
             <button
               className="sm"
-              onClick={() => void handleFlattenHere()}
+              onClick={openFlattenSelector}
               disabled={!!busy}
-              title="Sube todos los archivos de las subcarpetas aquí y recuerda esta regla para futuras descargas"
+              title="Elige qué subcarpetas quieres vaciar directamente aquí y recordar para futuras descargas"
             >
-              Aplanar aquí
+              Aplanar…
+            </button>
+          )}
+          {status?.libraryRoot && (
+            <button
+              className="sm"
+              onClick={() => openLinkSelector()}
+              disabled={!!busy}
+              title="Redirige los documentos de una o más carpetas hacia otra carpeta destino"
+            >
+              Enlazar…
             </button>
           )}
           {status?.libraryRoot && (
@@ -948,7 +1037,147 @@ function LibraryView({
           </button>
         </div>
 
-        {actionModal && (
+        {actionModal && actionModal.kind === "flatten" && (
+          <div className="explorer-panel">
+            <div className="explorer-panel-head">
+              <strong style={{ fontSize: 13 }}>
+                Elige qué subcarpetas quieres aplanar dentro de «{currentDir}»:
+              </strong>
+              <div className="spacer" />
+              <button
+                className="ghost sm"
+                onClick={() =>
+                  setActionModal({ ...actionModal, selected: [...actionModal.options] })
+                }
+              >
+                Todas
+              </button>
+              <button
+                className="ghost sm"
+                onClick={() => setActionModal({ ...actionModal, selected: [] })}
+              >
+                Ninguna
+              </button>
+            </div>
+            <div className="explorer-panel-body">
+              <div className="chips">
+                {actionModal.options.map((name) => {
+                  const checked = actionModal.selected.includes(name);
+                  return (
+                    <button
+                      key={name}
+                      className={`chip ${checked ? "active" : ""}`}
+                      onClick={() => {
+                        const next = checked
+                          ? actionModal.selected.filter((item) => item !== name)
+                          : [...actionModal.selected, name];
+                        setActionModal({ ...actionModal, selected: next });
+                      }}
+                    >
+                      {checked ? "✓ " : ""}
+                      {name}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={actionModal.removeEmpty}
+                    onChange={(e) =>
+                      setActionModal({ ...actionModal, removeEmpty: e.target.checked })
+                    }
+                  />
+                  Eliminar carpetas vacías al terminar
+                </label>
+                <div className="row">
+                  <button
+                    className="primary sm"
+                    onClick={() => void submitActionModal()}
+                    disabled={!!busy || actionModal.selected.length === 0}
+                  >
+                    Aplanar seleccionadas ({actionModal.selected.length})
+                  </button>
+                  <button className="ghost sm" onClick={() => setActionModal(null)}>
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {actionModal && actionModal.kind === "link" && (
+          <div className="explorer-panel">
+            <div className="explorer-panel-head">
+              <strong style={{ fontSize: 13 }}>
+                Enlazar carpetas (guardar sus documentos en otra carpeta):
+              </strong>
+            </div>
+            <div className="explorer-panel-body">
+              {actionModal.options.length > 0 && (
+                <div className="chips">
+                  {actionModal.options.map((path) => {
+                    const checked = actionModal.selectedSources.includes(path);
+                    return (
+                      <button
+                        key={path}
+                        className={`chip ${checked ? "active" : ""}`}
+                        onClick={() => {
+                          const next = checked
+                            ? actionModal.selectedSources.filter((item) => item !== path)
+                            : [...actionModal.selectedSources, path];
+                          setActionModal({ ...actionModal, selectedSources: next });
+                        }}
+                      >
+                        {checked ? "✓ " : ""}
+                        {path}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="row">
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Guardar todo en:</span>
+                <input
+                  value={actionModal.targetDir}
+                  onChange={(e) => setActionModal({ ...actionModal, targetDir: e.target.value })}
+                  placeholder="Ej: TAI/Teoria"
+                  style={{ flex: "1 1 240px" }}
+                />
+              </div>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={actionModal.removeEmpty}
+                    onChange={(e) =>
+                      setActionModal({ ...actionModal, removeEmpty: e.target.checked })
+                    }
+                  />
+                  Eliminar carpetas vacías al terminar
+                </label>
+                <div className="row">
+                  <button
+                    className="primary sm"
+                    onClick={() => void submitActionModal()}
+                    disabled={
+                      !!busy ||
+                      actionModal.selectedSources.length === 0 ||
+                      !actionModal.targetDir.trim()
+                    }
+                  >
+                    Enlazar y mover
+                  </button>
+                  <button className="ghost sm" onClick={() => setActionModal(null)}>
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {actionModal && actionModal.kind !== "flatten" && actionModal.kind !== "link" && (
           <div className="explorer-panel">
             <div className="row">
               <strong style={{ fontSize: 13 }}>
@@ -956,29 +1185,24 @@ function LibraryView({
                 {actionModal.kind === "rename" && `Renombrar «${actionModal.currentName}»:`}
                 {actionModal.kind === "move" &&
                   `Mover «${actionModal.currentName}» a carpeta (relativa a la biblioteca, vacío = raíz):`}
-                {actionModal.kind === "delete" &&
-                  `¿Eliminar ${actionModal.isDir ? "la carpeta" : "el archivo"} «${actionModal.currentName}» del disco?`}
               </strong>
-              {actionModal.kind !== "delete" && (
-                <input
-                  autoFocus
-                  value={modalInput}
-                  onChange={(e) => setModalInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void submitActionModal();
-                    if (e.key === "Escape") setActionModal(null);
-                  }}
-                  placeholder={actionModal.kind === "move" ? "Ej: TAI/Material de Teoría" : "Nombre"}
-                  style={{ flex: "1 1 240px" }}
-                />
-              )}
+              <input
+                autoFocus
+                value={modalInput}
+                onChange={(e) => setModalInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void submitActionModal();
+                  if (e.key === "Escape") setActionModal(null);
+                }}
+                placeholder={actionModal.kind === "move" ? "Ej: TAI/Material de Teoría" : "Nombre"}
+                style={{ flex: "1 1 240px" }}
+              />
               <button
                 className="primary sm"
-                autoFocus={actionModal.kind === "delete"}
                 onClick={() => void submitActionModal()}
                 disabled={!!busy}
               >
-                {actionModal.kind === "delete" ? "Eliminar" : "Aceptar"}
+                Aceptar
               </button>
               <button className="ghost sm" onClick={() => setActionModal(null)}>
                 Cancelar
@@ -1210,6 +1434,13 @@ function LibraryView({
                       onClick={() =>
                         setSelectedEntry({ path: folder.path, name: folder.name, isDir: true })
                       }
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const entry = { path: folder.path, name: folder.name, isDir: true };
+                        setSelectedEntry(entry);
+                        setContextMenu({ x: e.clientX, y: e.clientY, entry });
+                      }}
                       onDoubleClick={() => navigateTo(folder.path)}
                     >
                       <td>
@@ -1287,6 +1518,17 @@ function LibraryView({
                             isDir: false,
                           })
                         }
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const entry = {
+                            path: file.relativePath,
+                            name: file.name,
+                            isDir: false,
+                          };
+                          setSelectedEntry(entry);
+                          setContextMenu({ x: e.clientX, y: e.clientY, entry });
+                        }}
                         onDoubleClick={() => {
                           if (status?.libraryRoot) {
                             void openFile(file.relativePath, false);
@@ -1382,6 +1624,19 @@ function LibraryView({
                           });
                         }
                       }}
+                      onContextMenu={(e) => {
+                        if (item.action === "PRESENT") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const entry = {
+                            path: item.relativePath,
+                            name: item.filename,
+                            isDir: false,
+                          };
+                          setSelectedEntry(entry);
+                          setContextMenu({ x: e.clientX, y: e.clientY, entry });
+                        }
+                      }}
                       onDoubleClick={() => {
                         if (item.action === "PRESENT" && status?.libraryRoot) {
                           void openFile(item.relativePath, false);
@@ -1460,6 +1715,147 @@ function LibraryView({
             </table>
           </div>
         )}
+      {contextMenu && (
+        <div
+          className="context-menu"
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 240),
+            top: Math.min(contextMenu.y, window.innerHeight - 280),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.entry ? (
+            <>
+              <button
+                className="context-item"
+                onClick={() => {
+                  const entry = contextMenu.entry!;
+                  setContextMenu(null);
+                  if (entry.isDir) {
+                    navigateTo(entry.path);
+                  } else if (status?.libraryRoot) {
+                    void openFile(entry.path, false);
+                  }
+                }}
+              >
+                <span>Abrir</span>
+              </button>
+              {contextMenu.entry.isDir && (
+                <button
+                  className="context-item"
+                  onClick={() => {
+                    const entry = contextMenu.entry!;
+                    setContextMenu(null);
+                    openLinkSelector(entry.path);
+                  }}
+                >
+                  <span>Enlazar a otra carpeta…</span>
+                </button>
+              )}
+              <div className="context-sep" />
+              <button
+                className="context-item"
+                onClick={() => {
+                  const entry = contextMenu.entry!;
+                  setClipboard({ path: entry.path, name: entry.name, mode: "cut" });
+                  setContextMenu(null);
+                  notify(`Cortado «${entry.name}» (Ctrl+V para mover).`);
+                }}
+              >
+                <span>Cortar</span>
+                <span className="context-shortcut">Ctrl+X</span>
+              </button>
+              <button
+                className="context-item"
+                onClick={() => {
+                  const entry = contextMenu.entry!;
+                  setClipboard({ path: entry.path, name: entry.name, mode: "copy" });
+                  setContextMenu(null);
+                  notify(`Copiado «${entry.name}» (Ctrl+V para pegar).`);
+                }}
+              >
+                <span>Copiar</span>
+                <span className="context-shortcut">Ctrl+C</span>
+              </button>
+              <button
+                className="context-item"
+                onClick={() => {
+                  const entry = contextMenu.entry!;
+                  setContextMenu(null);
+                  setModalInput(entry.name);
+                  setActionModal({ kind: "rename", path: entry.path, currentName: entry.name });
+                }}
+              >
+                <span>Renombrar</span>
+                <span className="context-shortcut">F2</span>
+              </button>
+              <div className="context-sep" />
+              <button
+                className="context-item danger"
+                onClick={() => {
+                  const entry = contextMenu.entry!;
+                  setContextMenu(null);
+                  void handleDelete(entry.path, entry.name);
+                }}
+              >
+                <span>Mover a la Papelera</span>
+                <span className="context-shortcut">Supr</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className="context-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  setModalInput("");
+                  setActionModal({ kind: "mkdir" });
+                }}
+              >
+                <span>Nueva carpeta</span>
+              </button>
+              {clipboard && (
+                <button
+                  className="context-item"
+                  onClick={() => {
+                    setContextMenu(null);
+                    if (clipboard.mode === "cut") {
+                      const src = clipboard.path;
+                      setClipboard(null);
+                      void handleMove(src, currentDir);
+                    } else {
+                      void handleCopy(clipboard.path, currentDir);
+                    }
+                  }}
+                >
+                  <span>Pegar «{clipboard.name}»</span>
+                  <span className="context-shortcut">Ctrl+V</span>
+                </button>
+              )}
+              {currentDir && subfolders.length > 0 && (
+                <button
+                  className="context-item"
+                  onClick={() => {
+                    setContextMenu(null);
+                    openFlattenSelector();
+                  }}
+                >
+                  <span>Aplanar subcarpetas…</span>
+                </button>
+              )}
+              <button
+                className="context-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  openLinkSelector();
+                }}
+              >
+                <span>Enlazar carpetas…</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
       </section>
     </div>
   );
@@ -1892,6 +2288,7 @@ function SettingsView({
       ignoreSegments: parsedIgnore,
       maxDepth: parsedMaxDepth,
       flattenPrefixes: status?.layout.flattenPrefixes ?? [],
+      folderLinks: status?.layout.folderLinks ?? [],
     };
     const result = await run("Guardando estructura…", () => api.setLayout(layout));
     if (result !== null) {

@@ -205,17 +205,32 @@ impl EvClient {
         let mut visited: HashSet<String> = HashSet::new();
         let mut result: Vec<Document> = Vec::new();
 
-        while let Some(pending) = queue.pop_front() {
-            let items = match self.paged(&pending.url).await {
-                Ok(items) => items,
-                Err(EvError::Http(400 | 404, _) | EvError::Forbidden)
-                    if pending.content_id.is_some() =>
-                {
-                    continue
+        while !queue.is_empty() {
+            let mut batch_pending = Vec::with_capacity(6);
+            while batch_pending.len() < 6 {
+                if let Some(next) = queue.pop_front() {
+                    batch_pending.push(next);
+                } else {
+                    break;
                 }
-                Err(error) => return Err(error),
-            };
-            for item in items {
+            }
+            let fetched = futures::future::join_all(batch_pending.into_iter().map(|pending| async move {
+                let res = self.paged(&pending.url).await;
+                (pending, res)
+            }))
+            .await;
+
+            for (pending, res) in fetched {
+                let items = match res {
+                    Ok(items) => items,
+                    Err(EvError::Http(400 | 404, _) | EvError::Forbidden)
+                        if pending.content_id.is_some() =>
+                    {
+                        continue
+                    }
+                    Err(error) => return Err(error),
+                };
+                for item in items {
                 let content_id = string_field(&item, "id").unwrap_or_default();
                 if content_id.is_empty() || !visited.insert(content_id.clone()) {
                     continue;
@@ -326,9 +341,10 @@ impl EvClient {
                     };
                     batch.push(document);
                 }
-                if !batch.is_empty() {
-                    on_discovered(&batch);
-                    result.extend(batch);
+                    if !batch.is_empty() {
+                        on_discovered(&batch);
+                        result.extend(batch);
+                    }
                 }
             }
         }

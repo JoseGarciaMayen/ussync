@@ -6,7 +6,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use ussync_app::store::{now, AccountRow};
 use ussync_app::sync::SyncEngine;
-use ussync_core::layout::LibraryLayout;
+use ussync_core::layout::{FolderLink, LibraryLayout};
 use ussync_core::manifest::account_id_for_remote;
 use ussync_core::model::Source;
 use ussync_net::ev::{EvClient, EvCourse, EvUser, ProfileResult};
@@ -234,17 +234,23 @@ pub async fn scan(state: State<'_, AppState>) -> CommandResult<ScanResultDto> {
         .filter(|course| course.selected)
         .collect::<Vec<_>>();
 
-    let mut documents = Vec::new();
-    let mut scanned = 0usize;
-    let mut forbidden_count = 0usize;
-    for course in &courses {
+    let scan_futs = courses.iter().map(|course| {
         let ev_course = EvCourse {
             id: course.id.clone(),
             name: course.name.clone(),
             course_id: course.remote_id.clone(),
             folder: course.folder.clone(),
         };
-        match client.scan_course(&user, &ev_course, &|_| {}).await {
+        let client_ref = &client;
+        let user_ref = &user;
+        async move { client_ref.scan_course(user_ref, &ev_course, &|_| {}).await }
+    });
+    let scan_results = futures_util::future::join_all(scan_futs).await;
+    let mut documents = Vec::new();
+    let mut scanned = 0usize;
+    let mut forbidden_count = 0usize;
+    for res in scan_results {
+        match res {
             Ok(found) => {
                 documents.extend(found);
                 scanned += 1;
@@ -743,10 +749,12 @@ pub async fn delete_library_entry(state: State<'_, AppState>, path: String) -> C
     if target == root || !target.exists() {
         return Err("El archivo o carpeta no existe.".to_string());
     }
-    if target.is_dir() {
-        std::fs::remove_dir_all(&target).map_err(|error| error.to_string())?;
-    } else {
-        std::fs::remove_file(&target).map_err(|error| error.to_string())?;
+    if trash::delete(&target).is_err() {
+        if target.is_dir() {
+            std::fs::remove_dir_all(&target).map_err(|error| error.to_string())?;
+        } else {
+            std::fs::remove_file(&target).map_err(|error| error.to_string())?;
+        }
     }
     if let Some(engine) = state.engine(&root) {
         let _ = engine.reconcile();
@@ -794,6 +802,8 @@ fn remove_empty_subdirs(dir: &Path) {
 pub async fn flatten_library_dir(
     state: State<'_, AppState>,
     dir: String,
+    subdirs: Vec<String>,
+    remove_empty: bool,
 ) -> CommandResult<usize> {
     let root = state
         .library_root()
@@ -802,34 +812,129 @@ pub async fn flatten_library_dir(
     if !target.is_dir() {
         return Err("La carpeta seleccionada no existe en el disco.".to_string());
     }
-
-    let mut nested = Vec::new();
-    collect_nested_files(&target, &target, &mut nested)?;
-    let mut moved = 0usize;
-    for src in nested {
-        let Some(filename) = src.file_name() else {
-            continue;
-        };
-        let dest = target.join(filename);
-        if !dest.exists() {
-            move_path_safe(&src, &dest)?;
-            moved += 1;
-        }
+    if subdirs.is_empty() {
+        return Err("Selecciona al menos una subcarpeta para aplanar.".to_string());
     }
-    remove_empty_subdirs(&target);
+
+    let mut moved = 0usize;
+    let mut persisted = Vec::new();
+    for sub in &subdirs {
+        let clean_sub = sub.trim();
+        if clean_sub.is_empty()
+            || clean_sub.contains('/')
+            || clean_sub.contains('\\')
+            || clean_sub == "."
+            || clean_sub == ".."
+        {
+            continue;
+        }
+        let sub_path = target.join(clean_sub);
+        if sub_path.is_dir() {
+            let mut nested = Vec::new();
+            collect_nested_files(&sub_path, &target, &mut nested)?;
+            for src in nested {
+                let Some(filename) = src.file_name() else {
+                    continue;
+                };
+                let dest = target.join(filename);
+                if !dest.exists() {
+                    move_path_safe(&src, &dest)?;
+                    moved += 1;
+                }
+            }
+            if remove_empty {
+                remove_empty_subdirs(&sub_path);
+                let _ = std::fs::remove_dir(&sub_path);
+            }
+        }
+        let clean_dir = dir.trim_matches(['/', '\\']);
+        let full_prefix = if clean_dir.is_empty() {
+            clean_sub.to_string()
+        } else {
+            format!("{clean_dir}/{clean_sub}")
+        };
+        persisted.push(full_prefix);
+    }
 
     if let Some(engine) = state.engine(&root) {
-        let clean_dir = dir.trim_matches(['/', '\\']).to_string();
-        if !clean_dir.is_empty() {
+        if !persisted.is_empty() {
             let mut layout = engine.layout();
-            if !layout
-                .flatten_prefixes
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&clean_dir))
-            {
-                layout.flatten_prefixes.push(clean_dir);
-                let _ = engine.save_layout(&layout);
+            for prefix in persisted {
+                if !layout
+                    .flatten_prefixes
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&prefix))
+                {
+                    layout.flatten_prefixes.push(prefix);
+                }
             }
+            let _ = engine.save_layout(&layout);
+        }
+        let _ = engine.reconcile();
+    }
+
+    Ok(moved)
+}
+
+#[tauri::command]
+pub async fn link_library_dirs(
+    state: State<'_, AppState>,
+    sources: Vec<String>,
+    target_dir: String,
+    remove_empty: bool,
+) -> CommandResult<usize> {
+    let root = state
+        .library_root()
+        .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
+    let clean_target = target_dir.trim_matches(['/', '\\']).to_string();
+    let target_abs = safe_library_path(&root, &clean_target)?;
+    std::fs::create_dir_all(&target_abs).map_err(|error| error.to_string())?;
+    if sources.is_empty() {
+        return Err("Selecciona al menos una carpeta de origen.".to_string());
+    }
+
+    let mut moved = 0usize;
+    let mut links = Vec::new();
+    for src_rel in &sources {
+        let clean_src = src_rel.trim_matches(['/', '\\']).to_string();
+        if clean_src.is_empty() || clean_src.eq_ignore_ascii_case(&clean_target) {
+            continue;
+        }
+        let src_abs = safe_library_path(&root, &clean_src)?;
+        if src_abs.is_dir() {
+            let mut nested = Vec::new();
+            collect_nested_files(&src_abs, &target_abs, &mut nested)?;
+            for file in nested {
+                let Some(filename) = file.file_name() else {
+                    continue;
+                };
+                let dest = target_abs.join(filename);
+                if !dest.exists() {
+                    move_path_safe(&file, &dest)?;
+                    moved += 1;
+                }
+            }
+            if remove_empty {
+                remove_empty_subdirs(&src_abs);
+                let _ = std::fs::remove_dir(&src_abs);
+            }
+        }
+        links.push(FolderLink {
+            from: clean_src,
+            to: clean_target.clone(),
+        });
+    }
+
+    if let Some(engine) = state.engine(&root) {
+        if !links.is_empty() {
+            let mut layout = engine.layout();
+            for link in links {
+                layout
+                    .folder_links
+                    .retain(|existing| !existing.from.eq_ignore_ascii_case(&link.from));
+                layout.folder_links.push(link);
+            }
+            let _ = engine.save_layout(&layout);
         }
         let _ = engine.reconcile();
     }

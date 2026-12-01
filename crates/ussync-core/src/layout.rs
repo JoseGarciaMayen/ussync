@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 use crate::model::Document;
 use crate::names::{safe_name, sanitize_segment};
 
+/// Redirección persistente de una carpeta origen a otra carpeta destino.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderLink {
+    pub from: String,
+    pub to: String,
+}
+
 /// Estructura elegida para la biblioteca.
 ///
 /// `ignore_segments` permite aplanar carpetas publicadas por la plataforma sin
@@ -20,6 +27,8 @@ pub struct LibraryLayout {
     pub max_depth: Option<usize>,
     #[serde(default)]
     pub flatten_prefixes: Vec<String>,
+    #[serde(default)]
+    pub folder_links: Vec<FolderLink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +72,7 @@ impl LibraryLayout {
             ignore_segments: Vec::new(),
             max_depth: None,
             flatten_prefixes: Vec::new(),
+            folder_links: Vec::new(),
         }
     }
 
@@ -181,6 +191,34 @@ impl LibraryLayout {
             .map(sanitize_segment)
             .filter(|segment| !segment.is_empty())
             .collect();
+        if !self.folder_links.is_empty() {
+            for link in &self.folder_links {
+                let from_segs: Vec<String> = link
+                    .from
+                    .split(['/', '\\'])
+                    .map(sanitize_segment)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !from_segs.is_empty()
+                    && segments.len() >= from_segs.len()
+                    && segments[..from_segs.len()]
+                        .iter()
+                        .zip(&from_segs)
+                        .all(|(a, b)| crate::names::normalize(a) == crate::names::normalize(b))
+                {
+                    let to_segs: Vec<String> = link
+                        .to
+                        .split(['/', '\\'])
+                        .map(sanitize_segment)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let rest = segments.split_off(from_segs.len());
+                    segments = to_segs;
+                    segments.extend(rest);
+                    break;
+                }
+            }
+        }
         if !self.flatten_prefixes.is_empty() {
             for prefix in &self.flatten_prefixes {
                 let prefix_segs: Vec<String> = prefix
@@ -189,13 +227,13 @@ impl LibraryLayout {
                     .filter(|s| !s.is_empty())
                     .collect();
                 if !prefix_segs.is_empty()
-                    && segments.len() > prefix_segs.len()
+                    && segments.len() >= prefix_segs.len()
                     && segments[..prefix_segs.len()]
                         .iter()
                         .zip(&prefix_segs)
                         .all(|(a, b)| crate::names::normalize(a) == crate::names::normalize(b))
                 {
-                    segments.truncate(prefix_segs.len());
+                    segments.truncate(prefix_segs.len() - 1);
                     break;
                 }
             }
