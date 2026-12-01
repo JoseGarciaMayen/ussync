@@ -43,6 +43,7 @@ pub fn run() {
             commands::open_path,
             commands::reveal_path,
             commands::move_library_entry,
+            commands::copy_library_entry,
             commands::rename_library_entry,
             commands::create_library_dir,
             commands::flatten_library_dir,

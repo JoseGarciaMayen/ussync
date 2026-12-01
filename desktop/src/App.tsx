@@ -367,6 +367,16 @@ function LibraryView({
   const [showStructure, setShowStructure] = useState(false);
   const [dragPath, setDragPath] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<{
+    path: string;
+    name: string;
+    isDir: boolean;
+  } | null>(null);
+  const [clipboard, setClipboard] = useState<{
+    path: string;
+    name: string;
+    mode: "copy" | "cut";
+  } | null>(null);
   const [actionModal, setActionModal] = useState<
     | { kind: "mkdir" }
     | { kind: "rename"; path: string; currentName: string }
@@ -639,14 +649,73 @@ function LibraryView({
     }
   };
 
-  const handleMove = async (fromPath: string, toDir: string) => {
-    const res = await run("Moviendo elemento…", () => api.moveLibraryEntry(fromPath, toDir));
-    if (res !== null) {
-      notify("Elemento movido y enlaces actualizados.");
-      await load();
-      await refreshStatus();
-    }
-  };
+  const handleMove = useCallback(
+    async (fromPath: string, toDir: string) => {
+      const res = await run("Moviendo elemento…", () => api.moveLibraryEntry(fromPath, toDir));
+      if (res !== null) {
+        notify("Elemento movido y enlaces actualizados.");
+        await load();
+        await refreshStatus();
+      }
+    },
+    [run, notify, load, refreshStatus],
+  );
+
+  const handleCopy = useCallback(
+    async (fromPath: string, toDir: string) => {
+      const res = await run("Copiando elemento…", () => api.copyLibraryEntry(fromPath, toDir));
+      if (res !== null) {
+        notify("Elemento copiado.");
+        await load();
+        await refreshStatus();
+      }
+    },
+    [run, notify, load, refreshStatus],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.key.toLowerCase() === "c" && selectedEntry) {
+        event.preventDefault();
+        setClipboard({ path: selectedEntry.path, name: selectedEntry.name, mode: "copy" });
+        notify(`Copiado «${selectedEntry.name}» (Ctrl+V para pegar).`);
+      } else if (mod && event.key.toLowerCase() === "x" && selectedEntry) {
+        event.preventDefault();
+        setClipboard({ path: selectedEntry.path, name: selectedEntry.name, mode: "cut" });
+        notify(`Cortado «${selectedEntry.name}» (Ctrl+V para mover).`);
+      } else if (mod && event.key.toLowerCase() === "v" && clipboard) {
+        event.preventDefault();
+        if (clipboard.mode === "cut") {
+          const src = clipboard.path;
+          setClipboard(null);
+          void handleMove(src, currentDir);
+        } else {
+          void handleCopy(clipboard.path, currentDir);
+        }
+      } else if (event.key === "F2" && selectedEntry) {
+        event.preventDefault();
+        setModalInput(selectedEntry.name);
+        setActionModal({
+          kind: "rename",
+          path: selectedEntry.path,
+          currentName: selectedEntry.name,
+        });
+      } else if (event.key === "Escape") {
+        setClipboard(null);
+        setSelectedEntry(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedEntry, clipboard, currentDir, handleMove, handleCopy, notify]);
 
   const handleFlattenHere = async () => {
     if (!currentDir) return;
@@ -691,13 +760,40 @@ function LibraryView({
         <h3>Explorador</h3>
         <div
           className={`tree-node ${currentDir === "" ? "selected" : ""}`}
+          style={dropTarget === "" ? { outline: "2px solid var(--accent)" } : undefined}
           onClick={() => navigateTo("")}
+          onDragOver={(e) => {
+            if (dragPath) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              setDropTarget("");
+            }
+          }}
+          onDragLeave={() => setDropTarget(null)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDropTarget(null);
+            const src = e.dataTransfer.getData("text/plain") || dragPath;
+            if (src) void handleMove(src, "");
+            setDragPath(null);
+          }}
         >
           <span className="tree-label">Biblioteca</span>
           <span className="tree-count">{Math.max(plan.length, tree?.files ?? 0)}</span>
         </div>
         {tree ? (
-          <TreeDir node={tree} selected={currentDir} onSelect={navigateTo} />
+          <TreeDir
+            node={tree}
+            selected={currentDir}
+            onSelect={navigateTo}
+            dragPath={dragPath}
+            dropTarget={dropTarget}
+            setDropTarget={setDropTarget}
+            onDropMove={(from, to) => {
+              setDragPath(null);
+              void handleMove(from, to);
+            }}
+          />
         ) : (
           <p className="muted" style={{ padding: "8px", fontSize: 12.5 }}>
             {status?.libraryRoot
@@ -735,6 +831,7 @@ function LibraryView({
               onDragOver={(e) => {
                 if (dragPath) {
                   e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
                   setDropTarget("");
                 }
               }}
@@ -742,7 +839,8 @@ function LibraryView({
               onDrop={(e) => {
                 e.preventDefault();
                 setDropTarget(null);
-                if (dragPath) void handleMove(dragPath, "");
+                const src = e.dataTransfer.getData("text/plain") || dragPath;
+                if (src) void handleMove(src, "");
                 setDragPath(null);
               }}
             >
@@ -762,6 +860,7 @@ function LibraryView({
                     onDragOver={(e) => {
                       if (dragPath && dragPath !== path) {
                         e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
                         setDropTarget(path);
                       }
                     }}
@@ -769,7 +868,8 @@ function LibraryView({
                     onDrop={(e) => {
                       e.preventDefault();
                       setDropTarget(null);
-                      if (dragPath && dragPath !== path) void handleMove(dragPath, path);
+                      const src = e.dataTransfer.getData("text/plain") || dragPath;
+                      if (src && src !== path) void handleMove(src, path);
                       setDragPath(null);
                     }}
                   >
@@ -980,6 +1080,23 @@ function LibraryView({
             {subfolders.length > 0 && `${subfolders.length} carpetas · `}
             {files.length} {files.length === 1 ? "archivo" : "archivos"}
           </span>
+          {clipboard && (
+            <button
+              className="primary sm"
+              onClick={() => {
+                if (clipboard.mode === "cut") {
+                  const src = clipboard.path;
+                  setClipboard(null);
+                  void handleMove(src, currentDir);
+                } else {
+                  void handleCopy(clipboard.path, currentDir);
+                }
+              }}
+              disabled={!!busy}
+            >
+              Pegar «{clipboard.name}» (Ctrl+V)
+            </button>
+          )}
           <div className="spacer" />
           <button className="ghost sm" onClick={() => void load()} disabled={!!busy}>
             Recargar
@@ -1013,88 +1130,125 @@ function LibraryView({
                 </tr>
               </thead>
               <tbody>
-                {subfolders.map((folder) => (
-                  <tr
-                    key={`dir:${folder.path}`}
-                    className="explorer-row clickable"
-                    style={
-                      dropTarget === folder.path
-                        ? { outline: "2px solid var(--accent)", borderRadius: 8 }
-                        : undefined
-                    }
-                    draggable
-                    onDragStart={() => setDragPath(folder.path)}
-                    onDragEnd={() => {
-                      setDragPath(null);
-                      setDropTarget(null);
-                    }}
-                    onDragOver={(e) => {
-                      if (dragPath && dragPath !== folder.path) {
+                {subfolders.map((folder) => {
+                  const isSelected = selectedEntry?.path === folder.path;
+                  const isCut = clipboard?.mode === "cut" && clipboard.path === folder.path;
+                  return (
+                    <tr
+                      key={`dir:${folder.path}`}
+                      className={`explorer-row clickable ${isSelected ? "selected" : ""} ${isCut ? "cut" : ""}`}
+                      style={
+                        dropTarget === folder.path
+                          ? { outline: "2px solid var(--accent)", borderRadius: 8 }
+                          : undefined
+                      }
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData("text/plain", folder.path);
+                        e.dataTransfer.effectAllowed = "move";
+                        setDragPath(folder.path);
+                      }}
+                      onDragEnd={() => {
+                        setDragPath(null);
+                        setDropTarget(null);
+                      }}
+                      onDragOver={(e) => {
+                        if (dragPath && dragPath !== folder.path) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          setDropTarget(folder.path);
+                        }
+                      }}
+                      onDragLeave={() => setDropTarget(null)}
+                      onDrop={(e) => {
                         e.preventDefault();
-                        setDropTarget(folder.path);
+                        setDropTarget(null);
+                        const src = e.dataTransfer.getData("text/plain") || dragPath;
+                        if (src && src !== folder.path) {
+                          void handleMove(src, folder.path);
+                        }
+                        setDragPath(null);
+                      }}
+                      onClick={() =>
+                        setSelectedEntry({ path: folder.path, name: folder.name, isDir: true })
                       }
-                    }}
-                    onDragLeave={() => setDropTarget(null)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDropTarget(null);
-                      if (dragPath && dragPath !== folder.path) {
-                        void handleMove(dragPath, folder.path);
-                      }
-                      setDragPath(null);
-                    }}
-                    onClick={() => navigateTo(folder.path)}
-                  >
-                    <td>
-                      <div className="entry-name-cell">
-                        <span className="entry-icon folder">
-                          <FolderSvg />
-                        </span>
-                        <span className="entry-title">{folder.name}</span>
-                      </div>
-                    </td>
-                    <td className="muted">
-                      {folder.count} {folder.count === 1 ? "elemento" : "elementos"}
-                    </td>
-                    <td className="muted">Carpeta</td>
-                    <td />
-                    <td>
-                      <div className="row-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="ghost sm"
-                          onClick={() => {
-                            setModalInput(currentDir);
-                            setActionModal({ kind: "move", path: folder.path, currentName: folder.name });
-                          }}
-                        >
-                          Mover
-                        </button>
-                        <button
-                          className="ghost sm"
-                          onClick={() => {
-                            setModalInput(folder.name);
-                            setActionModal({ kind: "rename", path: folder.path, currentName: folder.name });
-                          }}
-                        >
-                          Renombrar
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      onDoubleClick={() => navigateTo(folder.path)}
+                    >
+                      <td>
+                        <div className="entry-name-cell">
+                          <span className="entry-icon folder">
+                            <FolderSvg />
+                          </span>
+                          <span className="entry-title">{folder.name}</span>
+                        </div>
+                      </td>
+                      <td className="muted">
+                        {folder.count} {folder.count === 1 ? "elemento" : "elementos"}
+                      </td>
+                      <td className="muted">Carpeta</td>
+                      <td />
+                      <td>
+                        <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+                          <button className="sm" onClick={() => navigateTo(folder.path)}>
+                            Abrir
+                          </button>
+                          <button
+                            className="ghost sm"
+                            onClick={() => {
+                              setModalInput(currentDir);
+                              setActionModal({
+                                kind: "move",
+                                path: folder.path,
+                                currentName: folder.name,
+                              });
+                            }}
+                          >
+                            Mover
+                          </button>
+                          <button
+                            className="ghost sm"
+                            onClick={() => {
+                              setModalInput(folder.name);
+                              setActionModal({
+                                kind: "rename",
+                                path: folder.path,
+                                currentName: folder.name,
+                              });
+                            }}
+                          >
+                            Renombrar
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {files.map((entry) => {
                   if (entry.kind === "disk") {
                     const file = entry.file;
+                    const isSelected = selectedEntry?.path === file.relativePath;
+                    const isCut = clipboard?.mode === "cut" && clipboard.path === file.relativePath;
                     return (
                       <tr
                         key={`disk:${file.relativePath}`}
-                        className="explorer-row clickable"
+                        className={`explorer-row clickable ${isSelected ? "selected" : ""} ${isCut ? "cut" : ""}`}
                         draggable
-                        onDragStart={() => setDragPath(file.relativePath)}
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData("text/plain", file.relativePath);
+                          e.dataTransfer.effectAllowed = "move";
+                          setDragPath(file.relativePath);
+                        }}
                         onDragEnd={() => {
                           setDragPath(null);
                           setDropTarget(null);
                         }}
+                        onClick={() =>
+                          setSelectedEntry({
+                            path: file.relativePath,
+                            name: file.name,
+                            isDir: false,
+                          })
+                        }
                         onDoubleClick={() => {
                           if (status?.libraryRoot) {
                             void openFile(file.relativePath, false);
@@ -1163,17 +1317,32 @@ function LibraryView({
                     item.action === "UNAVAILABLE" && item.availableFrom
                       ? `Disponible ${formatAvailableDate(item.availableFrom)}`
                       : labelFor(item.action);
+                  const isSelected = selectedEntry?.path === item.relativePath;
+                  const isCut = clipboard?.mode === "cut" && clipboard.path === item.relativePath;
                   return (
                     <tr
                       key={item.key}
-                      className={`explorer-row ${item.action === "PRESENT" ? "clickable" : ""}`}
+                      className={`explorer-row ${item.action === "PRESENT" ? "clickable" : ""} ${isSelected ? "selected" : ""} ${isCut ? "cut" : ""}`}
                       draggable={item.action === "PRESENT"}
-                      onDragStart={() => {
-                        if (item.action === "PRESENT") setDragPath(item.relativePath);
+                      onDragStart={(e) => {
+                        if (item.action === "PRESENT") {
+                          e.dataTransfer.setData("text/plain", item.relativePath);
+                          e.dataTransfer.effectAllowed = "move";
+                          setDragPath(item.relativePath);
+                        }
                       }}
                       onDragEnd={() => {
                         setDragPath(null);
                         setDropTarget(null);
+                      }}
+                      onClick={() => {
+                        if (item.action === "PRESENT") {
+                          setSelectedEntry({
+                            path: item.relativePath,
+                            name: item.filename,
+                            isDir: false,
+                          });
+                        }
                       }}
                       onDoubleClick={() => {
                         if (item.action === "PRESENT" && status?.libraryRoot) {
@@ -1262,10 +1431,18 @@ function TreeDir({
   node,
   selected,
   onSelect,
+  dragPath,
+  dropTarget,
+  setDropTarget,
+  onDropMove,
 }: {
   node: TreeDirDto;
   selected: string | null;
   onSelect: (path: string) => void;
+  dragPath: string | null;
+  dropTarget: string | null;
+  setDropTarget: (path: string | null) => void;
+  onDropMove: (from: string, to: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const hasChildren = node.directories.length > 0;
@@ -1273,9 +1450,24 @@ function TreeDir({
     <div>
       <div
         className={`tree-node ${selected === node.path ? "selected" : ""}`}
+        style={dropTarget === node.path ? { outline: "2px solid var(--accent)" } : undefined}
         onClick={() => {
           setOpen((value) => !value);
           onSelect(node.path);
+        }}
+        onDragOver={(e) => {
+          if (dragPath && dragPath !== node.path) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            setDropTarget(node.path);
+          }
+        }}
+        onDragLeave={() => setDropTarget(null)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDropTarget(null);
+          const src = e.dataTransfer.getData("text/plain") || dragPath;
+          if (src && src !== node.path) onDropMove(src, node.path);
         }}
       >
         <span className="muted" style={{ width: 12, textAlign: "center", flexShrink: 0 }}>
@@ -1287,7 +1479,16 @@ function TreeDir({
       {open && hasChildren && (
         <div className="tree-children">
           {node.directories.map((child) => (
-            <TreeDir key={child.path} node={child} selected={selected} onSelect={onSelect} />
+            <TreeDir
+              key={child.path}
+              node={child}
+              selected={selected}
+              onSelect={onSelect}
+              dragPath={dragPath}
+              dropTarget={dropTarget}
+              setDropTarget={setDropTarget}
+              onDropMove={onDropMove}
+            />
           ))}
         </div>
       )}

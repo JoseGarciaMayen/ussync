@@ -584,6 +584,59 @@ fn move_path_safe(from: &Path, to: &Path) -> CommandResult<()> {
     Ok(())
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> CommandResult<()> {
+    std::fs::create_dir_all(dst).map_err(|error| error.to_string())?;
+    for entry in std::fs::read_dir(src).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_library_entry(
+    state: State<'_, AppState>,
+    from: String,
+    to_dir: String,
+) -> CommandResult<()> {
+    let root = state
+        .library_root()
+        .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
+    let src = safe_library_path(&root, &from)?;
+    if !src.exists() {
+        return Err("El archivo o carpeta de origen no existe.".to_string());
+    }
+    let name = src
+        .file_name()
+        .ok_or_else(|| "Nombre de origen inválido.".to_string())?;
+    let dest_dir = safe_library_path(&root, &to_dir)?;
+    if src.is_dir() && dest_dir.starts_with(&src) {
+        return Err("No puedes copiar una carpeta dentro de sí misma.".to_string());
+    }
+    let dest = dest_dir.join(name);
+    if dest.exists() {
+        return Err(format!("Ya existe «{}» en el destino.", dest.display()));
+    }
+    if src.is_dir() {
+        copy_dir_recursive(&src, &dest)?;
+    } else {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::copy(&src, &dest).map_err(|error| error.to_string())?;
+    }
+    if let Some(engine) = state.engine(&root) {
+        let _ = engine.reconcile();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn move_library_entry(
     state: State<'_, AppState>,

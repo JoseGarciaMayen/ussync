@@ -132,6 +132,8 @@ export const api = {
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   moveLibraryEntry: (from: string, toDir: string) =>
     invoke<void>("move_library_entry", { from, toDir }),
+  copyLibraryEntry: (from: string, toDir: string) =>
+    invoke<void>("copy_library_entry", { from, toDir }),
   renameLibraryEntry: (path: string, newName: string) =>
     invoke<void>("rename_library_entry", { path, newName }),
   createLibraryDir: (parent: string, name: string) =>

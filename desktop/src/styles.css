@@ -763,6 +763,14 @@ textarea:focus {
   background: var(--bg-elev-2);
 }
 
+.explorer-row.selected td {
+  background: var(--accent-soft);
+}
+
+.explorer-row.cut {
+  opacity: 0.52;
+}
+
 .explorer-row td:first-child {
   border-top-left-radius: 8px;
   border-bottom-left-radius: 8px;
