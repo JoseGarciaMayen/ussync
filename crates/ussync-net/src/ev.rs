@@ -375,7 +375,7 @@ impl EvClient {
             let path = urlencoding::decode(encoded)
                 .map_err(|error| EvError::Unsupported(error.to_string()))?
                 .into_owned();
-            format!("{EV_ORIGIN}{path}")
+            normalize_webdav_url(&path)
         } else {
             let attachment = urlencoding::encode(parts[3]);
             format!(
@@ -750,6 +750,23 @@ fn extract_embedded_documents(
     documents
 }
 
+fn normalize_webdav_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("https//") {
+        format!("https://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http//") {
+        format!("http://{rest}")
+    } else if trimmed.starts_with("//") {
+        format!("https:{trimmed}")
+    } else if trimmed.starts_with('/') {
+        format!("{EV_ORIGIN}{trimmed}")
+    } else {
+        format!("{EV_ORIGIN}/{trimmed}")
+    }
+}
+
 fn first_positive_integer(value: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter().find_map(|key| {
         value
@@ -820,5 +837,21 @@ mod tests {
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].filename, "Tema 1.pdf");
         assert!(docs[0].key.starts_with("ev:c1:content1:webdav_"));
+    }
+
+    #[test]
+    fn normalizes_absolute_and_malformed_webdav_urls() {
+        assert_eq!(
+            normalize_webdav_url("/bbcswebdav/pid-1/xid-1"),
+            "https://ev.us.es/bbcswebdav/pid-1/xid-1"
+        );
+        assert_eq!(
+            normalize_webdav_url("https://ev.us.es/bbcswebdav/pid-1/xid-1"),
+            "https://ev.us.es/bbcswebdav/pid-1/xid-1"
+        );
+        assert_eq!(
+            normalize_webdav_url("https//ev.us.es/bbcswebdav/pid-1/xid-1"),
+            "https://ev.us.es/bbcswebdav/pid-1/xid-1"
+        );
     }
 }
