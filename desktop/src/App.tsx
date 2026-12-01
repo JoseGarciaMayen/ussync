@@ -2611,11 +2611,11 @@ function EvExplorerView({
             <table className="explorer-table">
               <thead>
                 <tr>
-                  <th>Nombre en EV</th>
+                  <th style={{ width: "32%" }}>Nombre en EV</th>
                   <th>Destino en tu PC</th>
-                  <th style={{ width: 100 }}>Tamaño</th>
-                  <th style={{ width: 130 }}>Comparación</th>
-                  <th style={{ textAlign: "right", width: 210 }} />
+                  <th style={{ width: 96 }}>Tamaño</th>
+                  <th style={{ width: 120 }}>Comparación</th>
+                  <th style={{ textAlign: "right", width: 220 }} />
                 </tr>
               </thead>
               <tbody>
@@ -2624,20 +2624,22 @@ function EvExplorerView({
                   return (
                     <tr
                       key={rowKey}
-                      className={`explorer-row clickable ${selectedRow === rowKey ? "selected-row" : ""}`}
+                      className={`explorer-row clickable ${selectedRow === rowKey ? "selected" : ""}`}
                       onClick={() => setSelectedRow(rowKey)}
                       onDoubleClick={() => navigateEv(folder.courseId, folder.path)}
                     >
                       <td>
-                        <div className="entry-name-cell">
+                        <div className="entry-name-cell" title={folder.name}>
                           <span className="entry-icon folder">
                             <FolderSvg />
                           </span>
-                          <span className="entry-title">{folder.name}</span>
+                          <span className="entry-title truncate-cell">{folder.name}</span>
                         </div>
                       </td>
-                      <td className="muted mono">{folder.localSample || "—"}</td>
-                      <td className="muted">
+                      <td className="muted mono truncate-cell" title={folder.localSample || ""}>
+                        {folder.localSample || "—"}
+                      </td>
+                      <td className="muted" style={{ whiteSpace: "nowrap" }}>
                         {folder.count} {folder.count === 1 ? "archivo" : "archivos"}
                       </td>
                       <td>
@@ -2713,16 +2715,16 @@ function EvExplorerView({
                   return (
                     <tr
                       key={item.key}
-                      className={`explorer-row ${selectedRow === item.key ? "selected-row" : ""}`}
+                      className={`explorer-row ${selectedRow === item.key ? "selected" : ""}`}
                       onClick={() => setSelectedRow(item.key)}
                     >
                       <td>
-                        <div className="entry-name-cell">
+                        <div className="entry-name-cell" title={item.filename}>
                           <FileSvg filename={item.filename} />
                           <div style={{ minWidth: 0 }}>
-                            <div className="entry-title">{item.filename}</div>
+                            <div className="entry-title truncate-cell">{item.filename}</div>
                             {(!selectedCourseId || isSearching) && (
-                              <div className="subpath">
+                              <div className="subpath truncate-cell">
                                 {item.courseName}
                                 {item.evPath ? ` / ${item.evPath}` : ""}
                               </div>
@@ -2730,8 +2732,12 @@ function EvExplorerView({
                           </div>
                         </div>
                       </td>
-                      <td className="muted mono">{item.relativePath}</td>
-                      <td className="muted mono">{formatBytes(item.size)}</td>
+                      <td className="muted mono truncate-cell" title={item.relativePath}>
+                        {item.relativePath}
+                      </td>
+                      <td className="muted mono" style={{ whiteSpace: "nowrap" }}>
+                        {formatBytes(item.size)}
+                      </td>
                       <td>
                         <span className={`status ${item.action}`}>{availableLabel}</span>
                       </td>

@@ -516,7 +516,6 @@ textarea:focus {
 .status.IGNORED {
   background: var(--bg-elev-2);
   color: var(--muted);
-  text-decoration: line-through;
 }
 
 .row-actions {
@@ -734,12 +733,20 @@ textarea:focus {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 6px;
+  overflow-x: auto;
 }
 
 .explorer-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0 2px;
+}
+
+.truncate-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .explorer-table th {
