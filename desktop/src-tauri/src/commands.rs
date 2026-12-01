@@ -851,19 +851,32 @@ pub async fn flatten_library_dir(
         if sub_path.is_dir() {
             let mut nested = Vec::new();
             collect_nested_files(&sub_path, &target, &mut nested)?;
-            for src in nested {
+            let mut deferred: Vec<(PathBuf, PathBuf)> = Vec::new();
+            for (idx, src) in nested.into_iter().enumerate() {
                 let Some(filename) = src.file_name() else {
                     continue;
                 };
                 let dest = target.join(filename);
-                if !dest.exists() {
+                if dest == sub_path {
+                    let tmp = target.join(format!(".ussync-flatten-tmp-{idx}-{}", filename.to_string_lossy()));
+                    move_path_safe(&src, &tmp)?;
+                    deferred.push((tmp, dest));
+                } else if !dest.exists() {
                     move_path_safe(&src, &dest)?;
                     moved += 1;
                 }
             }
-            if remove_empty {
+            if remove_empty || !deferred.is_empty() {
                 remove_empty_subdirs(&sub_path);
                 let _ = std::fs::remove_dir(&sub_path);
+            }
+            for (tmp, dest) in deferred {
+                if !dest.exists() {
+                    move_path_safe(&tmp, &dest)?;
+                    moved += 1;
+                } else if let Some(name) = dest.file_name() {
+                    let _ = move_path_safe(&tmp, &sub_path.join(name));
+                }
             }
         }
         let clean_dir = dir.trim_matches(['/', '\\']);
