@@ -1963,6 +1963,67 @@ function TreeDir({
   );
 }
 
+type EvTreeNode = {
+  courseId: string | null;
+  path: string;
+  name: string;
+  count: number;
+  children: EvTreeNode[];
+};
+
+function EvTreeDir({
+  node,
+  selectedCourseId,
+  selectedEvDir,
+  onSelect,
+}: {
+  node: EvTreeNode;
+  selectedCourseId: string | null;
+  selectedEvDir: string;
+  onSelect: (courseId: string | null, evDir: string) => void;
+}) {
+  const [open, setOpen] = useState(node.courseId === null);
+  const hasChildren = node.children.length > 0;
+  const isSelected = selectedCourseId === node.courseId && selectedEvDir === node.path;
+
+  return (
+    <div>
+      <div
+        className={`tree-node ${isSelected ? "selected" : ""}`}
+        onClick={() => onSelect(node.courseId, node.path)}
+        title={node.name}
+      >
+        <span
+          className="muted"
+          style={{ width: 12, textAlign: "center", flexShrink: 0 }}
+          onClick={(e) => {
+            if (!hasChildren) return;
+            e.stopPropagation();
+            setOpen((prev) => !prev);
+          }}
+        >
+          {hasChildren ? (open ? "▾" : "▸") : "·"}
+        </span>
+        <span className="tree-label">{node.name}</span>
+        <span className="tree-count">{node.count}</span>
+      </div>
+      {open && hasChildren && (
+        <div className="tree-children">
+          {node.children.map((child) => (
+            <EvTreeDir
+              key={`${child.courseId ?? "root"}:${child.path}`}
+              node={child}
+              selectedCourseId={selectedCourseId}
+              selectedEvDir={selectedEvDir}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EvExplorerView({
   status,
   busy,
@@ -1975,6 +2036,11 @@ function EvExplorerView({
   const [courses, setCourses] = useState<CourseDto[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [evDir, setEvDir] = useState<string>("");
+  const [navHistory, setNavHistory] = useState<Array<{ courseId: string | null; evDir: string }>>([
+    { courseId: null, evDir: "" },
+  ]);
+  const [navIndex, setNavIndex] = useState(0);
+  const [selectedRow, setSelectedRow] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "present" | "ignored">("all");
   const [linkModal, setLinkModal] = useState<{
@@ -1982,6 +2048,38 @@ function EvExplorerView({
     targetDir: string;
     removeEmpty: boolean;
   } | null>(null);
+
+  const navigateEv = useCallback(
+    (courseId: string | null, nextDir: string) => {
+      if (courseId === selectedCourseId && nextDir === evDir) return;
+      setNavHistory((prev) => [...prev.slice(0, navIndex + 1), { courseId, evDir: nextDir }]);
+      setNavIndex((prev) => prev + 1);
+      setSelectedCourseId(courseId);
+      setEvDir(nextDir);
+      setSelectedRow(null);
+    },
+    [selectedCourseId, evDir, navIndex],
+  );
+
+  const goBack = () => {
+    if (navIndex <= 0) return;
+    const nextIdx = navIndex - 1;
+    const target = navHistory[nextIdx] ?? { courseId: null, evDir: "" };
+    setNavIndex(nextIdx);
+    setSelectedCourseId(target.courseId);
+    setEvDir(target.evDir);
+    setSelectedRow(null);
+  };
+
+  const goForward = () => {
+    if (navIndex >= navHistory.length - 1) return;
+    const nextIdx = navIndex + 1;
+    const target = navHistory[nextIdx] ?? { courseId: null, evDir: "" };
+    setNavIndex(nextIdx);
+    setSelectedCourseId(target.courseId);
+    setEvDir(target.evDir);
+    setSelectedRow(null);
+  };
 
   const load = useCallback(async () => {
     try {
@@ -2024,6 +2122,81 @@ function EvExplorerView({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, "es"));
   }, [plan, courses]);
 
+  const evTree = useMemo<EvTreeNode>(() => {
+    const courseChildren: EvTreeNode[] = courseList.map((course) => {
+      const rootChildren = new Map<string, EvTreeNode>();
+      for (const item of plan) {
+        if (item.courseId !== course.id) continue;
+        const segments = item.evPath.split("/").filter(Boolean);
+        let currentMap = rootChildren;
+        let built = "";
+        for (const seg of segments) {
+          built = built ? `${built}/${seg}` : seg;
+          let node = currentMap.get(seg);
+          if (!node) {
+            node = {
+              courseId: course.id,
+              path: built,
+              name: seg,
+              count: 0,
+              children: [],
+            };
+            currentMap.set(seg, node);
+          }
+          node.count += 1;
+          const nextMap = new Map<string, EvTreeNode>();
+          for (const ch of node.children) nextMap.set(ch.name, ch);
+          currentMap = nextMap;
+        }
+      }
+      const finalize = (map: Map<string, EvTreeNode>): EvTreeNode[] =>
+        Array.from(map.values())
+          .sort((a, b) => a.name.localeCompare(b.name, "es"))
+          .map((n) => ({ ...n }));
+      // Build recursive tree cleanly from items
+      const buildSubtree = (prefix: string): EvTreeNode[] => {
+        const prefixSlash = prefix ? `${prefix}/` : "";
+        const map = new Map<string, number>();
+        for (const item of plan) {
+          if (item.courseId !== course.id) continue;
+          const norm = item.evPath.replace(/^\/+|\/+$/g, "");
+          if (prefix && norm !== prefix && !norm.startsWith(prefixSlash)) continue;
+          const rest = prefix ? norm.slice(prefixSlash.length) : norm;
+          const seg = rest.split("/")[0];
+          if (!seg) continue;
+          map.set(seg, (map.get(seg) ?? 0) + 1);
+        }
+        return Array.from(map.entries())
+          .sort((a, b) => a[0].localeCompare(b[0], "es"))
+          .map(([seg, count]) => {
+            const path = prefix ? `${prefix}/${seg}` : seg;
+            return {
+              courseId: course.id,
+              path,
+              name: seg,
+              count,
+              children: buildSubtree(path),
+            };
+          });
+      };
+      void finalize;
+      return {
+        courseId: course.id,
+        path: "",
+        name: course.name,
+        count: course.total,
+        children: buildSubtree(""),
+      };
+    });
+    return {
+      courseId: null,
+      path: "",
+      name: "Enseñanza Virtual",
+      count: plan.length,
+      children: courseChildren,
+    };
+  }, [courseList, plan]);
+
   const activeCourseName = useMemo(() => {
     if (!selectedCourseId) return null;
     return (
@@ -2037,9 +2210,29 @@ function EvExplorerView({
 
   const { subfolders, files } = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    const folderMap = new Map<string, { name: string; path: string; count: number; localSample: string }>();
+    const folderMap = new Map<
+      string,
+      { courseId: string; name: string; path: string; count: number; localSample: string }
+    >();
     const directFiles: PlanItemDto[] = [];
     const prefix = evDir ? `${evDir}/` : "";
+
+    if (!selectedCourseId && !isSearching) {
+      for (const course of courseList) {
+        if (course.total === 0) continue;
+        folderMap.set(course.id, {
+          courseId: course.id,
+          name: course.name,
+          path: "",
+          count: course.total,
+          localSample: course.name,
+        });
+      }
+      const sortedCourses = Array.from(folderMap.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, "es"),
+      );
+      return { subfolders: sortedCourses, files: [] };
+    }
 
     for (const item of plan) {
       if (selectedCourseId && item.courseId !== selectedCourseId) continue;
@@ -2087,6 +2280,7 @@ function EvExplorerView({
             existing.count += 1;
           } else {
             folderMap.set(childPath, {
+              courseId: item.courseId,
               name: nextSeg,
               path: childPath,
               count: 1,
@@ -2102,7 +2296,7 @@ function EvExplorerView({
     );
     directFiles.sort((a, b) => a.filename.localeCompare(b.filename, "es"));
     return { subfolders: sortedFolders, files: directFiles };
-  }, [plan, selectedCourseId, evDir, filter, statusFilter, isSearching]);
+  }, [plan, courseList, selectedCourseId, evDir, filter, statusFilter, isSearching]);
 
   const toggleIgnore = async (
     courseId: string,
@@ -2150,44 +2344,46 @@ function EvExplorerView({
     <div className="split">
       <aside className="sidebar">
         <h3>Enseñanza Virtual</h3>
-        <div
-          className={`tree-node ${selectedCourseId === null ? "selected" : ""}`}
-          onClick={() => {
-            setSelectedCourseId(null);
-            setEvDir("");
-          }}
-        >
-          <span className="tree-label">Todas las asignaturas</span>
-          <span className="tree-count">{plan.length}</span>
-        </div>
-        {courseList.map((course) => (
-          <div
-            key={course.id}
-            className={`tree-node ${selectedCourseId === course.id ? "selected" : ""}`}
-            onClick={() => {
-              setSelectedCourseId(course.id);
-              setEvDir("");
-            }}
-            title={course.name}
-          >
-            <span className="tree-label">{course.name}</span>
-            <span className="tree-count">
-              {course.pending > 0 ? `${course.pending}/${course.total}` : course.total}
-            </span>
+        {courseList.length === 0 ? (
+          <div className="muted" style={{ fontSize: 12.5 }}>
+            No hay asignaturas seleccionadas.
           </div>
-        ))}
+        ) : (
+          <EvTreeDir
+            node={evTree}
+            selectedCourseId={selectedCourseId}
+            selectedEvDir={evDir}
+            onSelect={navigateEv}
+          />
+        )}
       </aside>
 
       <section className="content">
         <div className="breadcrumbs">
+          <div className="nav-arrows">
+            <button
+              className="ghost sm icon-btn"
+              onClick={goBack}
+              disabled={navIndex <= 0}
+              title="Atrás"
+            >
+              ‹
+            </button>
+            <button
+              className="ghost sm icon-btn"
+              onClick={goForward}
+              disabled={navIndex >= navHistory.length - 1}
+              title="Adelante"
+            >
+              ›
+            </button>
+          </div>
           <div className="pathbar">
             <button
               className={`crumb ${selectedCourseId === null ? "active" : ""}`}
-              onClick={() => {
-                setSelectedCourseId(null);
-                setEvDir("");
-              }}
+              onClick={() => navigateEv(null, "")}
             >
+              <HomeSvg />
               Enseñanza Virtual
             </button>
             {activeCourseName && (
@@ -2195,7 +2391,7 @@ function EvExplorerView({
                 <span className="crumb-sep">/</span>
                 <button
                   className={`crumb ${evDir === "" ? "active" : ""}`}
-                  onClick={() => setEvDir("")}
+                  onClick={() => navigateEv(selectedCourseId, "")}
                 >
                   {activeCourseName}
                 </button>
@@ -2209,7 +2405,7 @@ function EvExplorerView({
                   <span className="crumb-sep">/</span>
                   <button
                     className={`crumb ${isLast ? "active" : ""}`}
-                    onClick={() => setEvDir(path)}
+                    onClick={() => navigateEv(selectedCourseId, path)}
                   >
                     {segment}
                   </button>
@@ -2342,64 +2538,75 @@ function EvExplorerView({
                 </tr>
               </thead>
               <tbody>
-                {subfolders.map((folder) => (
-                  <tr
-                    key={`evdir:${folder.path}`}
-                    className="explorer-row clickable"
-                    onDoubleClick={() => setEvDir(folder.path)}
-                  >
-                    <td>
-                      <div className="entry-name-cell">
-                        <span className="entry-icon folder">
-                          <FolderSvg />
-                        </span>
-                        <span className="entry-title">{folder.name}</span>
-                      </div>
-                    </td>
-                    <td className="muted mono">{folder.localSample || "—"}</td>
-                    <td className="muted">
-                      {folder.count} {folder.count === 1 ? "archivo" : "archivos"}
-                    </td>
-                    <td />
-                    <td>
-                      <div className="row-actions">
-                        <button className="sm" onClick={() => setEvDir(folder.path)}>
-                          Abrir
-                        </button>
-                        {folder.localSample && (
+                {subfolders.map((folder) => {
+                  const rowKey = `evdir:${folder.courseId}:${folder.path}`;
+                  return (
+                    <tr
+                      key={rowKey}
+                      className={`explorer-row clickable ${selectedRow === rowKey ? "selected-row" : ""}`}
+                      onClick={() => setSelectedRow(rowKey)}
+                      onDoubleClick={() => navigateEv(folder.courseId, folder.path)}
+                    >
+                      <td>
+                        <div className="entry-name-cell">
+                          <span className="entry-icon folder">
+                            <FolderSvg />
+                          </span>
+                          <span className="entry-title">{folder.name}</span>
+                        </div>
+                      </td>
+                      <td className="muted mono">{folder.localSample || "—"}</td>
+                      <td className="muted">
+                        {folder.count} {folder.count === 1 ? "archivo" : "archivos"}
+                      </td>
+                      <td />
+                      <td>
+                        <div className="row-actions">
                           <button
-                            className="ghost sm"
-                            onClick={() =>
-                              setLinkModal({
-                                sourceRel: folder.localSample,
-                                targetDir: folder.localSample,
-                                removeEmpty: true,
-                              })
-                            }
+                            className="sm"
+                            onClick={() => navigateEv(folder.courseId, folder.path)}
                           >
-                            Enlazar…
+                            Abrir
                           </button>
-                        )}
-                        {selectedCourseId && (
-                          <button
-                            className="ghost sm"
-                            onClick={() => void toggleIgnore(selectedCourseId, folder.path, null, true)}
-                            disabled={!!busy}
-                          >
-                            Ignorar
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {selectedCourseId && folder.localSample && (
+                            <button
+                              className="ghost sm"
+                              onClick={() =>
+                                setLinkModal({
+                                  sourceRel: folder.localSample,
+                                  targetDir: folder.localSample,
+                                  removeEmpty: true,
+                                })
+                              }
+                            >
+                              Enlazar…
+                            </button>
+                          )}
+                          {selectedCourseId && folder.path && (
+                            <button
+                              className="ghost sm"
+                              onClick={() => void toggleIgnore(selectedCourseId, folder.path, null, true)}
+                              disabled={!!busy}
+                            >
+                              Ignorar
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {files.map((item) => {
                   const availableLabel =
                     item.action === "UNAVAILABLE" && item.availableFrom
                       ? `Disponible ${formatAvailableDate(item.availableFrom)}`
                       : labelFor(item.action);
                   return (
-                    <tr key={item.key} className="explorer-row">
+                    <tr
+                      key={item.key}
+                      className={`explorer-row ${selectedRow === item.key ? "selected-row" : ""}`}
+                      onClick={() => setSelectedRow(item.key)}
+                    >
                       <td>
                         <div className="entry-name-cell">
                           <FileSvg filename={item.filename} />
@@ -2727,7 +2934,7 @@ function CoursesView({
   const visibleCourses = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return courses
-      .filter((course) => showPrevious || course.isCurrentAcademic)
+      .filter((course) => showPrevious || course.isCurrentAcademic || course.selected)
       .filter((course) => !needle || course.name.toLowerCase().includes(needle))
       .sort((a, b) => {
         if (a.selected !== b.selected) return a.selected ? -1 : 1;
@@ -2760,6 +2967,7 @@ function CoursesView({
       setCourses((prev) =>
         prev.map((item) => (item.id === course.id ? { ...item, selected: nextSelected } : item)),
       );
+      await refreshStatus();
     }
   };
 
