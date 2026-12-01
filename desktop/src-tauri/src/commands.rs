@@ -12,7 +12,7 @@ use ussync_core::model::Source;
 use ussync_net::ev::{EvClient, EvCourse, EvUser, ProfileResult};
 use ussync_net::SessionCookies;
 
-use crate::dto::{CourseDto, LayoutDto, ScanResultDto, StatusDto, TreeDirDto};
+use crate::dto::{CourseDto, LayoutDto, ScanResultDto, StatusDto, TreeDirDto, TreeFileDto};
 use crate::login;
 use crate::state::AppState;
 
@@ -435,23 +435,42 @@ pub async fn reorganize(
 
 #[tauri::command]
 pub async fn tree(state: State<'_, AppState>) -> CommandResult<Option<TreeDirDto>> {
-    let Some(engine) = state.library_root().and_then(|root| state.engine(&root)) else {
+    let Some(root) = state.library_root() else {
         return Ok(None);
     };
-    let index = engine.index().map_err(|error| error.to_string())?;
+    let index = match state.engine(&root) {
+        Some(engine) => engine.index().map_err(|error| error.to_string())?,
+        None => ussync_core::index::LibraryIndex::scan(&root).map_err(|error| error.to_string())?,
+    };
     Ok(Some(TreeDirDto {
         name: String::new(),
         path: String::new(),
         directories: build_tree(&index, ""),
         files: index.file_count_in(""),
+        file_items: files_in(&index, ""),
     }))
+}
+
+fn files_in(index: &ussync_core::index::LibraryIndex, parent: &str) -> Vec<TreeFileDto> {
+    let mut items: Vec<TreeFileDto> = index
+        .files
+        .iter()
+        .filter(|file| parent_of(&file.relative_path) == parent)
+        .map(|file| TreeFileDto {
+            name: file.name.clone(),
+            relative_path: file.relative_path.clone(),
+            size: file.size,
+        })
+        .collect();
+    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items
 }
 
 fn build_tree(
     index: &ussync_core::index::LibraryIndex,
     parent: &str,
 ) -> Vec<TreeDirDto> {
-    index
+    let mut dirs: Vec<TreeDirDto> = index
         .directories
         .iter()
         .filter(|directory| {
@@ -462,8 +481,11 @@ fn build_tree(
             path: directory.relative_path.clone(),
             directories: build_tree(index, &directory.relative_path),
             files: index.file_count_in(&directory.relative_path),
+            file_items: files_in(index, &directory.relative_path),
         })
-        .collect()
+        .collect();
+    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs
 }
 
 fn parent_of(path: &str) -> &str {

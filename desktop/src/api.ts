@@ -76,11 +76,18 @@ export interface ReorganizeSummaryDto {
   entries: ReorganizeEntryDto[];
 }
 
+export interface TreeFileDto {
+  name: string;
+  relativePath: string;
+  size: number;
+}
+
 export interface TreeDirDto {
   name: string;
   path: string;
   directories: TreeDirDto[];
   files: number;
+  fileItems: TreeFileDto[];
 }
 
 export interface ScanResultDto {

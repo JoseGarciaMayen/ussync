@@ -69,11 +69,20 @@ pub struct CourseDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TreeFileDto {
+    pub name: String,
+    pub relative_path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TreeDirDto {
     pub name: String,
     pub path: String,
     pub directories: Vec<TreeDirDto>,
     pub files: usize,
+    pub file_items: Vec<TreeFileDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]

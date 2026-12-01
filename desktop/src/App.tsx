@@ -7,6 +7,7 @@ import {
   type ReorganizeSummaryDto,
   type StatusDto,
   type TreeDirDto,
+  type TreeFileDto,
 } from "./api";
 
 type Tab = "library" | "downloads" | "courses" | "settings";
@@ -450,6 +451,10 @@ function LibraryView({
 
   const isSearching = filter.trim().length > 0 || statusFilter !== "all";
 
+  type ExplorerFile =
+    | { kind: "plan"; item: PlanItemDto }
+    | { kind: "disk"; file: TreeFileDto };
+
   const { subfolders, files } = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     const prefix = currentDir ? `${currentDir}/` : "";
@@ -470,32 +475,46 @@ function LibraryView({
       return true;
     };
 
-    if (!isSearching) {
-      const findTreeNode = (node: TreeDirDto | null, target: string): TreeDirDto | null => {
-        if (!node) return null;
-        if (node.path === target) return node;
-        for (const child of node.directories) {
-          const hit = findTreeNode(child, target);
-          if (hit) return hit;
-        }
-        return null;
-      };
-      const node = findTreeNode(tree, currentDir);
-      if (node) {
-        for (const child of node.directories) {
-          folderMap.set(child.path, {
-            name: child.name,
-            path: child.path,
-            count: child.files,
-          });
-        }
+    const findTreeNode = (node: TreeDirDto | null, target: string): TreeDirDto | null => {
+      if (!node) return null;
+      if (node.path === target) return node;
+      for (const child of node.directories) {
+        const hit = findTreeNode(child, target);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    const collectDiskFiles = (node: TreeDirDto | null, out: TreeFileDto[] = []): TreeFileDto[] => {
+      if (!node) return out;
+      out.push(...node.fileItems);
+      for (const child of node.directories) {
+        collectDiskFiles(child, out);
+      }
+      return out;
+    };
+
+    const currentNode = findTreeNode(tree, currentDir);
+
+    if (!isSearching && currentNode) {
+      for (const child of currentNode.directories) {
+        folderMap.set(child.path, {
+          name: child.name,
+          path: child.path,
+          count: child.files,
+        });
       }
     }
 
-    const directFiles: PlanItemDto[] = [];
+    const directFiles: ExplorerFile[] = [];
+    const seenRelPaths = new Set<string>();
+
     for (const item of plan) {
       if (!matchesStatus(item)) continue;
-      if (needle && !`${item.courseName} ${item.relativePath} ${item.filename}`.toLowerCase().includes(needle)) {
+      if (
+        needle &&
+        !`${item.courseName} ${item.relativePath} ${item.filename}`.toLowerCase().includes(needle)
+      ) {
         continue;
       }
       const normRel = item.relativePath.replace(/^\/+|\/+$/g, "");
@@ -503,13 +522,15 @@ function LibraryView({
         continue;
       }
       if (isSearching) {
-        directFiles.push(item);
+        seenRelPaths.add(normRel.toLowerCase());
+        directFiles.push({ kind: "plan", item });
         continue;
       }
       const rest = currentDir ? normRel.slice(prefix.length) : normRel;
       const slashIdx = rest.indexOf("/");
       if (slashIdx === -1) {
-        directFiles.push(item);
+        seenRelPaths.add(normRel.toLowerCase());
+        directFiles.push({ kind: "plan", item });
       } else {
         const childName = rest.slice(0, slashIdx);
         const childPath = currentDir ? `${currentDir}/${childName}` : childName;
@@ -522,9 +543,29 @@ function LibraryView({
       }
     }
 
+    if (statusFilter !== "pending") {
+      const diskCandidates = isSearching
+        ? collectDiskFiles(currentNode ?? tree)
+        : (currentNode?.fileItems ?? []);
+      for (const diskFile of diskCandidates) {
+        const normRel = diskFile.relativePath.replace(/^\/+|\/+$/g, "");
+        if (seenRelPaths.has(normRel.toLowerCase())) continue;
+        if (needle && !`${diskFile.relativePath} ${diskFile.name}`.toLowerCase().includes(needle)) {
+          continue;
+        }
+        seenRelPaths.add(normRel.toLowerCase());
+        directFiles.push({ kind: "disk", file: diskFile });
+      }
+    }
+
     const sortedFolders = Array.from(folderMap.values()).sort((a, b) =>
       a.name.localeCompare(b.name, "es"),
     );
+    directFiles.sort((a, b) => {
+      const nameA = a.kind === "plan" ? a.item.filename : a.file.name;
+      const nameB = b.kind === "plan" ? b.item.filename : b.file.name;
+      return nameA.localeCompare(nameB, "es");
+    });
     return { subfolders: sortedFolders, files: directFiles };
   }, [plan, tree, currentDir, filter, statusFilter, isSearching]);
 
@@ -597,7 +638,7 @@ function LibraryView({
           onClick={() => navigateTo("")}
         >
           <span className="tree-label">Biblioteca</span>
-          <span className="tree-count">{plan.length}</span>
+          <span className="tree-count">{Math.max(plan.length, tree?.files ?? 0)}</span>
         </div>
         {tree ? (
           <TreeDir node={tree} selected={currentDir} onSelect={navigateTo} />
@@ -880,7 +921,58 @@ function LibraryView({
                     <td />
                   </tr>
                 ))}
-                {files.map((item) => {
+                {files.map((entry) => {
+                  if (entry.kind === "disk") {
+                    const file = entry.file;
+                    return (
+                      <tr
+                        key={`disk:${file.relativePath}`}
+                        className="explorer-row clickable"
+                        onDoubleClick={() => {
+                          if (status?.libraryRoot) {
+                            void openFile(file.relativePath, false);
+                          }
+                        }}
+                      >
+                        <td>
+                          <div className="entry-name-cell">
+                            <FileSvg filename={file.name} />
+                            <div style={{ minWidth: 0 }}>
+                              <div className="entry-title">{file.name}</div>
+                              {isSearching && <div className="subpath">{file.relativePath}</div>}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="muted mono">{formatBytes(file.size)}</td>
+                        <td className="muted">{fileTypeLabel(file.name)}</td>
+                        <td>
+                          <span className="status PRESENT">Local</span>
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            {status?.libraryRoot && (
+                              <>
+                                <button
+                                  className="sm"
+                                  onClick={() => void openFile(file.relativePath, false)}
+                                >
+                                  Abrir
+                                </button>
+                                <button
+                                  className="ghost sm"
+                                  onClick={() => void openFile(file.relativePath, true)}
+                                  title="Mostrar en el explorador de archivos"
+                                >
+                                  Carpeta
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+                  const item = entry.item;
                   const availableLabel =
                     item.action === "UNAVAILABLE" && item.availableFrom
                       ? `Disponible ${formatAvailableDate(item.availableFrom)}`
