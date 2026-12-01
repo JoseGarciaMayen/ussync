@@ -731,6 +731,29 @@ pub async fn create_library_dir(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn delete_library_entry(state: State<'_, AppState>, path: String) -> CommandResult<()> {
+    let root = state
+        .library_root()
+        .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
+    if path.trim().is_empty() {
+        return Err("No se puede eliminar la carpeta raíz de la biblioteca.".to_string());
+    }
+    let target = safe_library_path(&root, &path)?;
+    if target == root || !target.exists() {
+        return Err("El archivo o carpeta no existe.".to_string());
+    }
+    if target.is_dir() {
+        std::fs::remove_dir_all(&target).map_err(|error| error.to_string())?;
+    } else {
+        std::fs::remove_file(&target).map_err(|error| error.to_string())?;
+    }
+    if let Some(engine) = state.engine(&root) {
+        let _ = engine.reconcile();
+    }
+    Ok(())
+}
+
 fn collect_nested_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> CommandResult<()> {
     for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;

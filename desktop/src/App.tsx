@@ -381,6 +381,7 @@ function LibraryView({
     | { kind: "mkdir" }
     | { kind: "rename"; path: string; currentName: string }
     | { kind: "move"; path: string; currentName: string }
+    | { kind: "delete"; path: string; currentName: string; isDir: boolean }
     | null
   >(null);
   const [modalInput, setModalInput] = useState("");
@@ -716,9 +717,18 @@ function LibraryView({
           path: selectedEntry.path,
           currentName: selectedEntry.name,
         });
+      } else if (event.key === "Delete" && selectedEntry) {
+        event.preventDefault();
+        setActionModal({
+          kind: "delete",
+          path: selectedEntry.path,
+          currentName: selectedEntry.name,
+          isDir: selectedEntry.isDir,
+        });
       } else if (event.key === "Escape") {
         setClipboard(null);
         setSelectedEntry(null);
+        setActionModal(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -739,6 +749,17 @@ function LibraryView({
 
   const submitActionModal = async () => {
     if (!actionModal) return;
+    if (actionModal.kind === "delete") {
+      const res = await run("Eliminando…", () => api.deleteLibraryEntry(actionModal.path));
+      if (res !== null) {
+        notify(`Eliminado «${actionModal.currentName}».`);
+        setActionModal(null);
+        setSelectedEntry(null);
+        await load();
+        await refreshStatus();
+      }
+      return;
+    }
     const val = modalInput.trim();
     if (!val && actionModal.kind !== "move") return;
     if (actionModal.kind === "mkdir") {
@@ -935,20 +956,29 @@ function LibraryView({
                 {actionModal.kind === "rename" && `Renombrar «${actionModal.currentName}»:`}
                 {actionModal.kind === "move" &&
                   `Mover «${actionModal.currentName}» a carpeta (relativa a la biblioteca, vacío = raíz):`}
+                {actionModal.kind === "delete" &&
+                  `¿Eliminar ${actionModal.isDir ? "la carpeta" : "el archivo"} «${actionModal.currentName}» del disco?`}
               </strong>
-              <input
-                autoFocus
-                value={modalInput}
-                onChange={(e) => setModalInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void submitActionModal();
-                  if (e.key === "Escape") setActionModal(null);
-                }}
-                placeholder={actionModal.kind === "move" ? "Ej: TAI/Material de Teoría" : "Nombre"}
-                style={{ flex: "1 1 240px" }}
-              />
-              <button className="primary sm" onClick={() => void submitActionModal()} disabled={!!busy}>
-                Aceptar
+              {actionModal.kind !== "delete" && (
+                <input
+                  autoFocus
+                  value={modalInput}
+                  onChange={(e) => setModalInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void submitActionModal();
+                    if (e.key === "Escape") setActionModal(null);
+                  }}
+                  placeholder={actionModal.kind === "move" ? "Ej: TAI/Material de Teoría" : "Nombre"}
+                  style={{ flex: "1 1 240px" }}
+                />
+              )}
+              <button
+                className="primary sm"
+                autoFocus={actionModal.kind === "delete"}
+                onClick={() => void submitActionModal()}
+                disabled={!!busy}
+              >
+                {actionModal.kind === "delete" ? "Eliminar" : "Aceptar"}
               </button>
               <button className="ghost sm" onClick={() => setActionModal(null)}>
                 Cancelar

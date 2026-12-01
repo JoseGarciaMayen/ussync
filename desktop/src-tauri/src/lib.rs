@@ -46,6 +46,7 @@ pub fn run() {
             commands::copy_library_entry,
             commands::rename_library_entry,
             commands::create_library_dir,
+            commands::delete_library_entry,
             commands::flatten_library_dir,
         ])
         .run(tauri::generate_context!())

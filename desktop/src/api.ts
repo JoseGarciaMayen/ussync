@@ -138,5 +138,6 @@ export const api = {
     invoke<void>("rename_library_entry", { path, newName }),
   createLibraryDir: (parent: string, name: string) =>
     invoke<void>("create_library_dir", { parent, name }),
+  deleteLibraryEntry: (path: string) => invoke<void>("delete_library_entry", { path }),
   flattenLibraryDir: (dir: string) => invoke<number>("flatten_library_dir", { dir }),
 };
