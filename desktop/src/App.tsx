@@ -305,6 +305,7 @@ export default function App() {
             notify={notify}
             run={run}
             refreshStatus={refreshStatus}
+            onScan={handleScan}
           />
         )}
         {tab === "downloads" && (
@@ -1951,7 +1952,8 @@ function EvExplorerView({
   notify,
   run,
   refreshStatus,
-}: CommonProps & { status: StatusDto | null }) {
+  onScan,
+}: CommonProps & { status: StatusDto | null; onScan: () => Promise<void> }) {
   const [plan, setPlan] = useState<PlanItemDto[]>([]);
   const [courses, setCourses] = useState<CourseDto[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
@@ -1980,6 +1982,15 @@ function EvExplorerView({
 
   const courseList = useMemo(() => {
     const map = new Map<string, { id: string; name: string; total: number; pending: number }>();
+    for (const course of courses) {
+      if (!course.selected) continue;
+      map.set(course.id, {
+        id: course.id,
+        name: course.folder ?? course.name,
+        total: 0,
+        pending: 0,
+      });
+    }
     for (const item of plan) {
       const entry = map.get(item.courseId) ?? {
         id: item.courseId,
@@ -1994,7 +2005,7 @@ function EvExplorerView({
       map.set(item.courseId, entry);
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, "es"));
-  }, [plan]);
+  }, [plan, courses]);
 
   const activeCourseName = useMemo(() => {
     if (!selectedCourseId) return null;
@@ -2285,8 +2296,21 @@ function EvExplorerView({
 
         {files.length === 0 && subfolders.length === 0 ? (
           <div className="empty">
-            <h3>No hay elementos de Enseñanza Virtual</h3>
-            <p>Inicia sesión y pulsa «Escanear» en la barra superior para comparar con tu biblioteca.</p>
+            <h3>
+              {plan.length === 0
+                ? "Todavía no has escaneado Enseñanza Virtual"
+                : "No hay elementos en esta carpeta"}
+            </h3>
+            <p>
+              {plan.length === 0
+                ? "Pulsa «Escanear ahora» para consultar tus asignaturas seleccionadas y compararlas con tu biblioteca."
+                : "Prueba con otro filtro o limpia la búsqueda."}
+            </p>
+            {plan.length === 0 && status?.sessionOk && (
+              <button className="primary" onClick={() => void onScan()} disabled={!!busy}>
+                Escanear ahora
+              </button>
+            )}
           </div>
         ) : (
           <div className="explorer-list">
