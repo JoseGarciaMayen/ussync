@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/ussync-core",
+    "crates/ussync-net",
 ]
 
 [workspace.package]
