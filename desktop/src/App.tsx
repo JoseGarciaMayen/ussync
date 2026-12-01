@@ -452,12 +452,9 @@ function LibraryView({
 
   const load = useCallback(async () => {
     try {
-      const [nextTree, nextCourses, nextPlan] = await Promise.all([
-        api.tree(),
-        api.listCourses(),
-        api.plan(),
-      ]);
+      const nextTree = await api.tree();
       setTree(nextTree);
+      const [nextCourses, nextPlan] = await Promise.all([api.listCourses(), api.plan()]);
       setCourses(nextCourses);
       setPlan(nextPlan);
     } catch (error) {
@@ -534,6 +531,7 @@ function LibraryView({
     const folderMap = new Map<string, { name: string; path: string; count: number }>();
 
     const matchesStatus = (item: PlanItemDto) => {
+      if (item.action === "IGNORED") return false;
       if (
         statusFilter === "pending" &&
         item.action !== "NEW" &&
@@ -602,16 +600,9 @@ function LibraryView({
       const rest = currentDir ? normRel.slice(prefix.length) : normRel;
       const slashIdx = rest.indexOf("/");
       if (slashIdx === -1) {
-        seenRelPaths.add(normRel.toLowerCase());
-        directFiles.push({ kind: "plan", item });
-      } else {
-        const childName = rest.slice(0, slashIdx);
-        const childPath = currentDir ? `${currentDir}/${childName}` : childName;
-        const existing = folderMap.get(childPath);
-        if (existing) {
-          existing.count += 1;
-        } else {
-          folderMap.set(childPath, { name: childName, path: childPath, count: 1 });
+        if (item.present) {
+          seenRelPaths.add(normRel.toLowerCase());
+          directFiles.push({ kind: "plan", item });
         }
       }
     }
