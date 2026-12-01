@@ -817,13 +817,32 @@ fn remove_empty_subdirs(dir: &Path) {
     }
 }
 
+fn tagged_filename(filename: &std::ffi::OsStr, tag: &str, mode: &str) -> std::ffi::OsString {
+    if mode == "none" || tag.is_empty() {
+        return filename.to_os_string();
+    }
+    let path = Path::new(filename);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let ext = path.extension().and_then(|s| s.to_str());
+    let tagged = match (mode, ext) {
+        ("prefix", Some(e)) if !e.is_empty() => format!("{tag} - {stem}.{e}"),
+        ("prefix", _) => format!("{tag} - {}", filename.to_string_lossy()),
+        ("suffix", Some(e)) if !e.is_empty() => format!("{stem} - {tag}.{e}"),
+        ("suffix", _) => format!("{} - {tag}", filename.to_string_lossy()),
+        _ => filename.to_string_lossy().to_string(),
+    };
+    std::ffi::OsString::from(tagged)
+}
+
 #[tauri::command]
 pub async fn flatten_library_dir(
     state: State<'_, AppState>,
     dir: String,
     subdirs: Vec<String>,
     remove_empty: bool,
+    tag_mode: Option<String>,
 ) -> CommandResult<usize> {
+    let tag_mode = tag_mode.unwrap_or_else(|| "none".to_string());
     let root = state
         .library_root()
         .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
@@ -856,9 +875,20 @@ pub async fn flatten_library_dir(
                 let Some(filename) = src.file_name() else {
                     continue;
                 };
-                let dest = target.join(filename);
+                let rel_parent = src
+                    .parent()
+                    .and_then(|p| p.strip_prefix(&target).ok())
+                    .map(|p| {
+                        p.components()
+                            .filter_map(|c| c.as_os_str().to_str())
+                            .collect::<Vec<_>>()
+                            .join(" - ")
+                    })
+                    .unwrap_or_else(|| clean_sub.to_string());
+                let out_name = tagged_filename(filename, &rel_parent, &tag_mode);
+                let dest = target.join(&out_name);
                 if dest == sub_path {
-                    let tmp = target.join(format!(".ussync-flatten-tmp-{idx}-{}", filename.to_string_lossy()));
+                    let tmp = target.join(format!(".ussync-flatten-tmp-{idx}-{}", out_name.to_string_lossy()));
                     move_path_safe(&src, &tmp)?;
                     deferred.push((tmp, dest));
                 } else if !dest.exists() {

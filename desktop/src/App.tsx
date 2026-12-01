@@ -397,7 +397,13 @@ function LibraryView({
     | { kind: "mkdir" }
     | { kind: "rename"; path: string; currentName: string }
     | { kind: "move"; path: string; currentName: string }
-    | { kind: "flatten"; options: string[]; selected: string[]; removeEmpty: boolean }
+    | {
+        kind: "flatten";
+        options: string[];
+        selected: string[];
+        removeEmpty: boolean;
+        tagMode: "none" | "prefix" | "suffix";
+      }
     | {
         kind: "link";
         options: string[];
@@ -797,6 +803,7 @@ function LibraryView({
         (name) => !name.toLowerCase().includes("exámen") && !name.toLowerCase().includes("examen"),
       ),
       removeEmpty: true,
+      tagMode: "none",
     });
   };
 
@@ -825,7 +832,12 @@ function LibraryView({
         return;
       }
       const moved = await run("Aplanando subcarpetas…", () =>
-        api.flattenLibraryDir(currentDir, actionModal.selected, actionModal.removeEmpty),
+        api.flattenLibraryDir(
+          currentDir,
+          actionModal.selected,
+          actionModal.removeEmpty,
+          actionModal.tagMode,
+        ),
       );
       if (moved !== undefined) {
         notify(
@@ -1103,6 +1115,26 @@ function LibraryView({
                     </button>
                   );
                 })}
+              </div>
+              <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Identificador de carpeta:</span>
+                <div className="chips">
+                  {(
+                    [
+                      ["none", "Sin cambiar nombre"],
+                      ["suffix", "Al final (archivo - carpeta)"],
+                      ["prefix", "Al principio (carpeta - archivo)"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      className={`chip ${actionModal.tagMode === mode ? "active" : ""}`}
+                      onClick={() => setActionModal({ ...actionModal, tagMode: mode })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>

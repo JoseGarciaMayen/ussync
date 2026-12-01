@@ -147,8 +147,12 @@ export const api = {
   createLibraryDir: (parent: string, name: string) =>
     invoke<void>("create_library_dir", { parent, name }),
   deleteLibraryEntry: (path: string) => invoke<void>("delete_library_entry", { path }),
-  flattenLibraryDir: (dir: string, subdirs: string[], removeEmpty: boolean) =>
-    invoke<number>("flatten_library_dir", { dir, subdirs, removeEmpty }),
+  flattenLibraryDir: (
+    dir: string,
+    subdirs: string[],
+    removeEmpty: boolean,
+    tagMode: "none" | "prefix" | "suffix" = "none",
+  ) => invoke<number>("flatten_library_dir", { dir, subdirs, removeEmpty, tagMode }),
   linkLibraryDirs: (sources: string[], targetDir: string, removeEmpty: boolean) =>
     invoke<number>("link_library_dirs", { sources, targetDir, removeEmpty }),
   setEvIgnore: (
