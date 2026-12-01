@@ -3,22 +3,26 @@
 [![Checks](https://github.com/JoseGarciaMayen/ussync/actions/workflows/checks.yml/badge.svg)](https://github.com/JoseGarciaMayen/ussync/actions/workflows/checks.yml)
 [![Release](https://img.shields.io/github/v/release/JoseGarciaMayen/ussync?label=Descargar%20APK&logo=android)](https://github.com/JoseGarciaMayen/ussync/releases/latest)
 
-USSync es una aplicación nativa para Android diseñada para sincronizar de forma autónoma los materiales universitarios de la Universidad de Sevilla (Enseñanza Virtual / Blackboard Learn y SEVIUS).
+USSync es una aplicación para sincronizar de forma autónoma los materiales universitarios de la Universidad de Sevilla (Enseñanza Virtual / Blackboard Learn y SEVIUS).
 
 El teléfono consulta los portales de la universidad en segundo plano, detecta novedades o actualizaciones de apuntes, aplica tus reglas de descarga y guarda los documentos organizados en la carpeta que elijas (por ejemplo, para replicarla en tu PC o tablet con Syncthing).
+
+Además incluye una **app de escritorio para Linux y Windows** que actúa como descargador principal y centro de configuración cómodo: árbol de biblioteca, editor de estructura de carpetas y reorganización con simulación previa.
 
 *Read this in English: [English README](README_EN.md)*
 
 ```mermaid
 flowchart TD
-  EV["Enseñanza Virtual (Blackboard)"] --> A["USSync (Android)"]
-  SE["SEVIUS (Docencia)"] --> A
-  A --> N["Novedades y Reglas"]
-  A --> U["Auto-actualizador (GitHub Releases)"]
-  N --> L["Carpeta Local (SAF)"]
+  EV["Enseñanza Virtual (Blackboard)"] --> PC["USSync PC (principal)"]
+  SE["SEVIUS (Docencia)"] --> PC
+  PC --> L["Biblioteca local"]
   L -.-> S["Syncthing (Opcional)"]
-  S -.-> PC["PC"]
-  S -.-> T["Tablet"]
+  S -.-> PH["USSync Android (respaldo)"]
+  PH --> EV
+  PH --> SE
+  PH --> LPH["Biblioteca del teléfono"]
+  PC <--> M[".ussync (configuración y catálogo)"]
+  PH <--> M
 ```
 
 ---
@@ -53,6 +57,48 @@ Si utilizas Syncthing u otro sistema de sincronización entre dispositivos:
 1. En USSync, selecciona la carpeta de tu biblioteca (por ejemplo en tu almacenamiento interno o tarjeta SD) mediante el selector de carpetas de Android (SAF).
 2. Configura Syncthing para compartir exclusivamente esa carpeta con tu PC o tablet.
 3. No compartas la base de datos interna ni la caché de la aplicación; todos los datos de sesión y configuración permanecen protegidos en el almacenamiento privado de USSync.
+
+---
+
+## App de escritorio (PC)
+
+La app de escritorio está pensada para **Linux y Windows** y sigue el modelo *PC principal, móvil de respaldo*:
+
+- **PC principal:** inicia sesión, escanea, descarga y organiza. Es donde resulta cómodo editar la estructura de carpetas.
+- **Móvil de respaldo:** conserva la app Android para descargar manualmente cuando el PC está apagado.
+- **Estado compartido:** ambos leen y escriben su propio shard dentro de `.ussync/`, una carpeta oculta en la biblioteca. Con Syncthing (o copia manual) se mantienen sincronizados sin conflictos de escritura.
+- **Sin duplicados:** si mueves archivos en el PC, Syncthing los propaga y la app repara los enlaces por nombre, tamaño y hash. No se vuelve a descargar nada.
+
+### Uso
+
+1. Abre la app y elige la carpeta de la biblioteca en **Ajustes**.
+2. Pulsa **Iniciar sesión**: se abre un Chromium real donde completas el SSO y el MFA de la US. La app captura solo las cookies de sesión, nunca la contraseña.
+3. Pulsa **Escanear** para descubrir asignaturas y documentos.
+4. Revisa la pestaña **Descargas** y pulsa **Descargar todo**.
+5. Ajusta la estructura de carpetas con los presets o una plantilla propia. La vista previa muestra las rutas resultantes antes de guardar.
+6. **Simular reorganización** calcula los movimientos; **Aplicar reorganización** los ejecuta verificando el hash y sin tocar los archivos que hayas modificado.
+
+### Compilación de la app de escritorio
+
+Requisitos: Rust 1.85+, Node 20+, y en Linux las dependencias de Tauri (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`).
+
+```bash
+# Núcleo y pruebas (sin interfaz)
+cargo test -p ussync-core -p ussync-net -p ussync-app
+
+# Interfaz
+cd desktop
+npm install
+npm run build
+
+# App de escritorio en desarrollo
+npm run tauri dev
+
+# Paquete
+npm run tauri build
+```
+
+La arquitectura y el estado compartido se describen en [`docs/DESKTOP_ARCHITECTURE.md`](docs/DESKTOP_ARCHITECTURE.md).
 
 ---
 

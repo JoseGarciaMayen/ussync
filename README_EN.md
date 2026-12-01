@@ -3,22 +3,26 @@
 [![Checks](https://github.com/JoseGarciaMayen/ussync/actions/workflows/checks.yml/badge.svg)](https://github.com/JoseGarciaMayen/ussync/actions/workflows/checks.yml)
 [![Release](https://img.shields.io/github/v/release/JoseGarciaMayen/ussync?label=Download%20APK&logo=android)](https://github.com/JoseGarciaMayen/ussync/releases/latest)
 
-USSync is a native Android application designed to autonomously synchronize course materials from the University of Seville (Enseñanza Virtual / Blackboard Learn and SEVIUS).
+USSync is an application designed to autonomously synchronize course materials from the University of Seville (Enseñanza Virtual / Blackboard Learn and SEVIUS).
 
-Your phone periodically queries university portals in the background, detects new materials or professor updates, applies your custom rules, and keeps all course documents neatly organized in a local folder of your choice (which can easily be replicated across your PC or tablet with tools like Syncthing).
+Your phone can query university portals, detect new materials or professor updates, apply your custom rules, and keep course documents organized in a local folder of your choice (for example, replicated with your PC or tablet via Syncthing).
+
+It also includes a **native desktop app for Linux and Windows** that acts as the primary downloader and configuration hub: library tree explorer, folder layout editor, and reorganization with dry-run preview.
 
 *Leer en español: [README en español](README.md)*
 
 ```mermaid
 flowchart TD
-  EV["Enseñanza Virtual (Blackboard)"] --> A["USSync (Android)"]
-  SE["SEVIUS (Faculty Portal)"] --> A
-  A --> N["News & Custom Rules"]
-  A --> U["In-App Updater (GitHub Releases)"]
-  N --> L["Local Library Folder (SAF)"]
+  EV["Enseñanza Virtual (Blackboard)"] --> PC["USSync PC (primary)"]
+  SE["SEVIUS (Faculty Portal)"] --> PC
+  PC --> L["Local Library"]
   L -.-> S["Syncthing (Optional)"]
-  S -.-> PC["PC"]
-  S -.-> T["Tablet"]
+  S -.-> PH["USSync Android (backup)"]
+  PH --> EV
+  PH --> SE
+  PH --> LPH["Phone Library"]
+  PC <--> M[".ussync (shared config & catalog)"]
+  PH <--> M
 ```
 
 ---
@@ -31,6 +35,8 @@ flowchart TD
 - **Customizable Rules & Filters:**
   - Auto-download, ask, or ignore materials based on course, folder path, file extension, or file size limits.
   - Blacklist specific formats (e.g. video recordings or audio files) to save storage and mobile data.
+- **Customizable Layout:** Choose your library folder structure using a template (`{asignatura}`, `{curso}`, `{ruta}`, `{extension}`, `{origen}`) or built-in presets. New downloads follow that structure.
+- **No Duplicates on Reorganize:** If you move or rename folders on your PC and Syncthing propagates the changes to your phone, USSync matches files by path, name, size, and hash, updates its internal location, and never re-downloads duplicates to the old path.
 - **Annotated Notes Protection:** If you edit or annotate a PDF locally, its file hash changes; if the professor later uploads a revised version, USSync never overwrites your notes silently, keeping both copies intact.
 - **Reliable Background Sync:** Powered by Android WorkManager with configurable polling frequency, battery-saver checks, Wi-Fi-only restrictions, and scheduled quiet hours.
 - **Built-in Auto-Updater:** Checks GitHub Releases for new updates, downloads the APK with a live progress bar, and triggers native Android package installation directly without requiring manual browser downloads.
@@ -51,6 +57,29 @@ If you use Syncthing or any other sync software:
 1. In USSync, pick your library destination folder on internal storage or SD card via Android's Storage Access Framework (SAF).
 2. Configure Syncthing to share only that selected library folder with your computer or tablet.
 3. Never share USSync's private internal application folder, database, or cache; all tokens and session state remain strictly private on Android.
+
+---
+
+## Desktop App (PC)
+
+The desktop app targets **Linux and Windows** following a *primary PC, backup phone* model:
+
+- **Primary PC:** sign in, scan, download, and organize folders comfortably.
+- **Backup phone:** keep the Android app for manual downloads when the PC is off.
+- **Shared state:** both read and write their own shard inside `.ussync/`, a hidden folder in the library, avoiding write conflicts over Syncthing.
+- **No duplicates:** moving files on PC is propagated via Syncthing and reconciled by name, size, and hash without re-downloading.
+
+See [`docs/DESKTOP_ARCHITECTURE.md`](docs/DESKTOP_ARCHITECTURE.md) for architecture details.
+
+### Building the Desktop App
+
+Requirements: Rust 1.85+, Node 20+, and Tauri system dependencies on Linux (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`).
+
+```bash
+cargo test -p ussync-core -p ussync-net -p ussync-app
+cd desktop && npm install && npm run build
+npm run tauri build
+```
 
 ---
 
