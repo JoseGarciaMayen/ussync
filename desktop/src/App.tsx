@@ -2085,7 +2085,9 @@ function EvExplorerView({
   const [navIndex, setNavIndex] = useState(0);
   const [selectedRow, setSelectedRow] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "present" | "ignored">("all");
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "ignored_local" | "present" | "ignored"
+  >("all");
   const [linkModal, setLinkModal] = useState<{
     sourceRel: string;
     targetDir: string;
@@ -2295,12 +2297,7 @@ function EvExplorerView({
 
     for (const item of plan) {
       if (selectedCourseId && item.courseId !== selectedCourseId) continue;
-      if (
-        statusFilter === "pending" &&
-        item.action !== "NEW" &&
-        item.action !== "UPDATE" &&
-        item.action !== "MISSING"
-      ) {
+      if (statusFilter === "ignored_local" && !(item.action === "IGNORED" && item.present)) {
         continue;
       }
       if (statusFilter === "present" && item.action !== "PRESENT") continue;
@@ -2417,6 +2414,18 @@ function EvExplorerView({
       await load();
       await refreshStatus();
     }
+  };
+
+  const deleteLocalFile = (item: PlanItemDto) => {
+    setPlan((prev) =>
+      prev.map((it) => (it.key === item.key ? { ...it, present: false } : it)),
+    );
+    runBackground(async () => {
+      await api.deleteLibraryEntry(item.relativePath);
+      notify(`Movido a la Papelera: «${item.filename}».`);
+      await load();
+      await refreshStatus();
+    });
   };
 
   const breadcrumbs = evDir ? evDir.split("/").filter(Boolean) : [];
@@ -2560,10 +2569,11 @@ function EvExplorerView({
               Todos
             </button>
             <button
-              className={`filter-pill ${statusFilter === "pending" ? "active" : ""}`}
-              onClick={() => setStatusFilter("pending")}
+              className={`filter-pill ${statusFilter === "ignored_local" ? "active" : ""}`}
+              onClick={() => setStatusFilter("ignored_local")}
+              title="Ignorados en EV que todavía tienes guardados en tu PC"
             >
-              Diferencias
+              Ignorados en PC
             </button>
             <button
               className={`filter-pill ${statusFilter === "present" ? "active" : ""}`}
@@ -2755,15 +2765,27 @@ function EvExplorerView({
                             </button>
                           )}
                           {item.action === "IGNORED" ? (
-                            <button
-                              className="sm"
-                              onClick={() =>
-                                void toggleIgnore(item.courseId, null, item.filename, false)
-                              }
-                              disabled={!!busy}
-                            >
-                              Restaurar
-                            </button>
+                            <>
+                              {item.present && (
+                                <button
+                                  className="danger sm"
+                                  onClick={() => deleteLocalFile(item)}
+                                  disabled={!!busy}
+                                  title="Mover copia local a la Papelera"
+                                >
+                                  Borrar de PC
+                                </button>
+                              )}
+                              <button
+                                className="sm"
+                                onClick={() =>
+                                  void toggleIgnore(item.courseId, null, item.filename, false)
+                                }
+                                disabled={!!busy}
+                              >
+                                Restaurar
+                              </button>
+                            </>
                           ) : (
                             <button
                               className="ghost sm"
