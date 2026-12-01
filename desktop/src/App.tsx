@@ -438,8 +438,16 @@ function LibraryView({
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void refreshStatus(), 15000);
-    return () => window.clearInterval(timer);
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(() => {
+      void load();
+      void refreshStatus();
+    }, 5000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
   }, [load, refreshStatus, status?.libraryRoot, status?.documents]);
 
   const activeCourse = useMemo(() => {
@@ -496,7 +504,7 @@ function LibraryView({
 
     const findTreeNode = (node: TreeDirDto | null, target: string): TreeDirDto | null => {
       if (!node) return null;
-      if (node.path === target) return node;
+      if (node.path.toLowerCase() === target.toLowerCase()) return node;
       for (const child of node.directories) {
         const hit = findTreeNode(child, target);
         if (hit) return hit;

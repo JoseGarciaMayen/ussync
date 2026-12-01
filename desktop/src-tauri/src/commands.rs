@@ -619,9 +619,31 @@ pub async fn copy_library_entry(
     if src.is_dir() && dest_dir.starts_with(&src) {
         return Err("No puedes copiar una carpeta dentro de sí misma.".to_string());
     }
-    let dest = dest_dir.join(name);
+    let mut dest = dest_dir.join(name);
     if dest.exists() {
-        return Err(format!("Ya existe «{}» en el destino.", dest.display()));
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("copia");
+        let ext = src
+            .extension()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty());
+        let mut n = 1usize;
+        loop {
+            let candidate_name = match (n, ext) {
+                (1, Some(e)) => format!("{stem} (copia).{e}"),
+                (1, None) => format!("{stem} (copia)"),
+                (k, Some(e)) => format!("{stem} (copia {k}).{e}"),
+                (k, None) => format!("{stem} (copia {k})"),
+            };
+            let candidate = dest_dir.join(candidate_name);
+            if !candidate.exists() {
+                dest = candidate;
+                break;
+            }
+            n += 1;
+        }
     }
     if src.is_dir() {
         copy_dir_recursive(&src, &dest)?;
