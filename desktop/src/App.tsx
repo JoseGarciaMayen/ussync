@@ -2590,22 +2590,29 @@ function CoursesView({
   };
 
   const toggleSelected = async (course: CourseDto) => {
+    const nextSelected = !course.selected;
     const result = await run("Actualizando selección…", () =>
-      api.setCourseSelected(course.id, !course.selected),
+      api.setCourseSelected(course.id, nextSelected),
     );
     if (result !== undefined) {
-      await load();
+      setCourses((prev) =>
+        prev.map((item) => (item.id === course.id ? { ...item, selected: nextSelected } : item)),
+      );
     }
   };
 
-  const saveFolder = async (course: CourseDto) => {
+  const saveFolder = async (course: CourseDto, silent = false) => {
     const raw = (folders[course.id] ?? "").trim();
+    const nextFolder = raw.length > 0 ? raw : null;
+    if (nextFolder === (course.folder ?? null)) return;
     const result = await run("Guardando carpeta de asignatura…", () =>
-      api.setCourseFolder(course.id, raw.length > 0 ? raw : null),
+      api.setCourseFolder(course.id, nextFolder),
     );
     if (result !== undefined) {
-      notify(`Carpeta actualizada para ${course.name}.`);
-      await load();
+      setCourses((prev) =>
+        prev.map((item) => (item.id === course.id ? { ...item, folder: nextFolder } : item)),
+      );
+      if (!silent) notify(`Carpeta actualizada para ${course.name}.`);
     }
   };
 
@@ -2680,6 +2687,10 @@ function CoursesView({
                         onChange={(event) =>
                           setFolders((prev) => ({ ...prev, [course.id]: event.target.value }))
                         }
+                        onBlur={() => void saveFolder(course, true)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") void saveFolder(course);
+                        }}
                         style={{ width: "100%" }}
                       />
                     </td>
