@@ -311,7 +311,7 @@ impl SyncEngine {
                     change_kind: ChangeKind::New,
                 },
             ) == DownloadAction::Ignore;
-            let action = if is_ignored && !exists {
+            let action = if is_ignored {
                 PlanAction::Ignored
             } else if !document.remote_available {
                 PlanAction::Unavailable

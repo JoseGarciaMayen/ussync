@@ -2212,7 +2212,15 @@ function EvExplorerView({
     const needle = filter.trim().toLowerCase();
     const folderMap = new Map<
       string,
-      { courseId: string; name: string; path: string; count: number; localSample: string }
+      {
+        courseId: string;
+        name: string;
+        path: string;
+        count: number;
+        ignoredCount: number;
+        pendingCount: number;
+        localSample: string;
+      }
     >();
     const directFiles: PlanItemDto[] = [];
     const prefix = evDir ? `${evDir}/` : "";
@@ -2220,11 +2228,19 @@ function EvExplorerView({
     if (!selectedCourseId && !isSearching) {
       for (const course of courseList) {
         if (course.total === 0) continue;
+        let ignoredCount = 0;
+        for (const item of plan) {
+          if (item.courseId === course.id && item.action === "IGNORED") {
+            ignoredCount += 1;
+          }
+        }
         folderMap.set(course.id, {
           courseId: course.id,
           name: course.name,
           path: "",
           count: course.total,
+          ignoredCount,
+          pendingCount: course.pending,
           localSample: course.name,
         });
       }
@@ -2275,15 +2291,22 @@ function EvExplorerView({
           const localDir = item.relativePath.includes("/")
             ? item.relativePath.slice(0, item.relativePath.lastIndexOf("/"))
             : "";
+          const isPend =
+            item.action === "NEW" || item.action === "UPDATE" || item.action === "MISSING";
+          const isIgn = item.action === "IGNORED";
           const existing = folderMap.get(childPath);
           if (existing) {
             existing.count += 1;
+            if (isIgn) existing.ignoredCount += 1;
+            if (isPend) existing.pendingCount += 1;
           } else {
             folderMap.set(childPath, {
               courseId: item.courseId,
               name: nextSeg,
               path: childPath,
               count: 1,
+              ignoredCount: isIgn ? 1 : 0,
+              pendingCount: isPend ? 1 : 0,
               localSample: localDir,
             });
           }
@@ -2559,7 +2582,21 @@ function EvExplorerView({
                       <td className="muted">
                         {folder.count} {folder.count === 1 ? "archivo" : "archivos"}
                       </td>
-                      <td />
+                      <td>
+                        {folder.ignoredCount === folder.count && folder.count > 0 ? (
+                          <span className="status IGNORED">Ignorado</span>
+                        ) : folder.ignoredCount > 0 ? (
+                          <span className="status IGNORED">
+                            {folder.ignoredCount} ignorados
+                          </span>
+                        ) : folder.pendingCount > 0 ? (
+                          <span className="status NEW">
+                            {folder.pendingCount} pendientes
+                          </span>
+                        ) : (
+                          <span className="status PRESENT">En tu PC</span>
+                        )}
+                      </td>
                       <td>
                         <div className="row-actions">
                           <button
@@ -2583,13 +2620,27 @@ function EvExplorerView({
                             </button>
                           )}
                           {selectedCourseId && folder.path && (
-                            <button
-                              className="ghost sm"
-                              onClick={() => void toggleIgnore(selectedCourseId, folder.path, null, true)}
-                              disabled={!!busy}
-                            >
-                              Ignorar
-                            </button>
+                            folder.ignoredCount === folder.count && folder.count > 0 ? (
+                              <button
+                                className="sm"
+                                onClick={() =>
+                                  void toggleIgnore(selectedCourseId, folder.path, null, false)
+                                }
+                                disabled={!!busy}
+                              >
+                                Restaurar
+                              </button>
+                            ) : (
+                              <button
+                                className="ghost sm"
+                                onClick={() =>
+                                  void toggleIgnore(selectedCourseId, folder.path, null, true)
+                                }
+                                disabled={!!busy}
+                              >
+                                Ignorar
+                              </button>
+                            )
                           )}
                         </div>
                       </td>
@@ -2650,17 +2701,15 @@ function EvExplorerView({
                               Restaurar
                             </button>
                           ) : (
-                            item.action !== "PRESENT" && (
-                              <button
-                                className="ghost sm"
-                                onClick={() =>
-                                  void toggleIgnore(item.courseId, null, item.filename, true)
-                                }
-                                disabled={!!busy}
-                              >
-                                Ignorar
-                              </button>
-                            )
+                            <button
+                              className="ghost sm"
+                              onClick={() =>
+                                void toggleIgnore(item.courseId, null, item.filename, true)
+                              }
+                              disabled={!!busy}
+                            >
+                              Ignorar
+                            </button>
                           )}
                         </div>
                       </td>
@@ -2825,6 +2874,19 @@ function DownloadsView({
                 </span>
                 <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
                 <button
+                  className="ghost sm"
+                  onClick={() =>
+                    void run("Ignorando en EV…", async () => {
+                      await api.setEvIgnore(item.courseId, null, item.filename, true);
+                      await load();
+                      await refreshStatus();
+                    })
+                  }
+                  disabled={!!busy}
+                >
+                  Ignorar
+                </button>
+                <button
                   className="primary sm"
                   onClick={() => void downloadOne(item.key)}
                   disabled={!!busy}
@@ -2885,6 +2947,19 @@ function DownloadsView({
                   {item.filename}
                 </span>
                 <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
+                <button
+                  className="ghost sm"
+                  onClick={() =>
+                    void run("Ignorando en EV…", async () => {
+                      await api.setEvIgnore(item.courseId, null, item.filename, true);
+                      await load();
+                      await refreshStatus();
+                    })
+                  }
+                  disabled={!!busy}
+                >
+                  Ignorar
+                </button>
                 <button
                   className="primary sm"
                   onClick={() => void downloadOne(item.key)}
