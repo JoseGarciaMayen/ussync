@@ -58,49 +58,48 @@ fn temp_dir(state: &AppState) -> PathBuf {
 
 #[tauri::command]
 pub async fn status(state: State<'_, AppState>) -> CommandResult<StatusDto> {
-    tokio::task::block_in_place(|| state.status())
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.status())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn login(state: State<'_, AppState>) -> CommandResult<StatusDto> {
     let profile_dir = state.data_dir.join("login-profile");
-    if state.session_ok() {
-        let _ = std::fs::remove_dir_all(&profile_dir);
-    }
-    let cookies = login::interactive_login(&profile_dir, Duration::from_secs(300))
+    let _ = std::fs::remove_dir_all(&profile_dir);
+    let (cookies, user) = login::interactive_login(&profile_dir, Duration::from_secs(300))
         .await
         .map_err(|error| error.to_string())?;
-    let client = EvClient::new(cookies.clone());
-    match client.verify().await {
-        ProfileResult::Valid(user) => {
-            let account_id = account_id_for_remote("EV", &user.id);
-            let account = AccountRow {
-                id: account_id.clone(),
-                display_name: user.display_name.clone(),
-                source: "EV".to_string(),
-                remote_user_id: Some(user.id.clone()),
-                api_prefix: user.api_prefix.clone(),
-                created_at: now(),
-                last_used_at: now(),
-            };
-            state
-                .store
-                .upsert_account(&account)
-                .map_err(|error| error.to_string())?;
-            state
-                .store
-                .save_session(&account_id, &cookies)
-                .map_err(|error| error.to_string())?;
-            state
-                .store
-                .put_setting("account_id", &account_id)
-                .map_err(|error| error.to_string())?;
-            state.set_session_state("CONNECTED");
-            state.status()
-        }
-        ProfileResult::Expired => Err("No se completó el inicio de sesión.".to_string()),
-        ProfileResult::Failed(message) => Err(message),
-    }
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let account_id = account_id_for_remote("EV", &user.id);
+        let account = AccountRow {
+            id: account_id.clone(),
+            display_name: user.display_name.clone(),
+            source: "EV".to_string(),
+            remote_user_id: Some(user.id.clone()),
+            api_prefix: user.api_prefix.clone(),
+            created_at: now(),
+            last_used_at: now(),
+        };
+        state
+            .store
+            .upsert_account(&account)
+            .map_err(|error| error.to_string())?;
+        state
+            .store
+            .save_session(&account_id, &cookies)
+            .map_err(|error| error.to_string())?;
+        state
+            .store
+            .put_setting("account_id", &account_id)
+            .map_err(|error| error.to_string())?;
+        state.set_session_state("CONNECTED");
+        state.status()
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -435,7 +434,8 @@ pub async fn set_library_root(
     state: State<'_, AppState>,
     path: String,
 ) -> CommandResult<StatusDto> {
-    tokio::task::block_in_place(|| {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
         let path = PathBuf::from(path);
         state.set_library_root(&path)?;
         if let Some(engine) = state.engine(&path) {
@@ -443,6 +443,8 @@ pub async fn set_library_root(
         }
         state.status()
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

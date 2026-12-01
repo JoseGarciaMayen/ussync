@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
-use ussync_net::{EvClient, ProfileResult, SessionCookies};
+use ussync_net::{EvClient, EvUser, ProfileResult, SessionCookies};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
@@ -19,6 +19,8 @@ pub enum LoginError {
     NoBrowser,
     #[error("no se pudo abrir el navegador: {0}")]
     Spawn(String),
+    #[error("el navegador se cerró antes de completar el inicio de sesión")]
+    BrowserClosed,
     #[error("el navegador no expuso la depuración remota a tiempo")]
     DebuggerTimeout,
     #[error("la sesión no se completó a tiempo")]
@@ -106,10 +108,13 @@ fn which(name: &Path) -> Option<PathBuf> {
 pub async fn interactive_login(
     profile_dir: &Path,
     timeout: Duration,
-) -> Result<SessionCookies, LoginError> {
+) -> Result<(SessionCookies, EvUser), LoginError> {
     let browser = find_browser().ok_or(LoginError::NoBrowser)?;
     let port = free_port()?;
     let _ = std::fs::create_dir_all(profile_dir);
+    for lock_name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        let _ = std::fs::remove_file(profile_dir.join(lock_name));
+    }
 
     let mut child = tokio::process::Command::new(&browser)
         .arg(format!("--remote-debugging-port={port}"))
@@ -121,8 +126,9 @@ pub async fn interactive_login(
         .spawn()
         .map_err(|error| LoginError::Spawn(error.to_string()))?;
 
-    let result = login_loop(port, timeout).await;
+    let result = login_loop(&mut child, port, timeout).await;
     let _ = child.kill().await;
+    let _ = child.wait().await;
     result
 }
 
@@ -137,13 +143,20 @@ fn free_port() -> Result<u16, LoginError> {
     Ok(port)
 }
 
-async fn login_loop(port: u16, timeout: Duration) -> Result<SessionCookies, LoginError> {
+async fn login_loop(
+    child: &mut tokio::process::Child,
+    port: u16,
+    timeout: Duration,
+) -> Result<(SessionCookies, EvUser), LoginError> {
     let http = reqwest::Client::new();
     let deadline = tokio::time::Instant::now() + timeout;
 
     let ws_url = loop {
         if tokio::time::Instant::now() >= deadline {
             return Err(LoginError::DebuggerTimeout);
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return Err(LoginError::BrowserClosed);
         }
         if let Ok(response) = http
             .get(format!("http://127.0.0.1:{port}/json/version"))
@@ -167,11 +180,18 @@ async fn login_loop(port: u16, timeout: Duration) -> Result<SessionCookies, Logi
         if tokio::time::Instant::now() >= deadline {
             return Err(LoginError::Timeout);
         }
-        let pairs = collect_cookies(&ws_url).await.unwrap_or_default();
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return Err(LoginError::BrowserClosed);
+        }
+        let pairs = tokio::time::timeout(Duration::from_secs(5), collect_cookies(&ws_url))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         if !pairs.is_empty() {
             let cookies = SessionCookies::new(pairs);
-            if let ProfileResult::Valid(_) = EvClient::new(cookies.clone()).verify().await {
-                return Ok(cookies);
+            if let ProfileResult::Valid(user) = EvClient::new(cookies.clone()).verify().await {
+                return Ok((cookies, user));
             }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;

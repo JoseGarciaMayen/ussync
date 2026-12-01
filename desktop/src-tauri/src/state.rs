@@ -8,6 +8,7 @@ use crate::dto::{AccountDto, LayoutDto, StatusDto};
 use ussync_core::layout::LibraryLayout;
 use ussync_core::manifest::account_id_for_remote;
 
+#[derive(Clone)]
 pub struct AppState {
     pub store: Arc<Store>,
     pub data_dir: PathBuf,
