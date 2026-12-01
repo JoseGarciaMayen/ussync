@@ -442,7 +442,9 @@ fn build_tree(
     index
         .directories
         .iter()
-        .filter(|directory| parent_of(&directory.relative_path) == parent)
+        .filter(|directory| {
+            !directory.relative_path.is_empty() && parent_of(&directory.relative_path) == parent
+        })
         .map(|directory| TreeDirDto {
             name: directory.name.clone(),
             path: directory.relative_path.clone(),
