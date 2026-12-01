@@ -58,7 +58,7 @@ fn temp_dir(state: &AppState) -> PathBuf {
 
 #[tauri::command]
 pub async fn status(state: State<'_, AppState>) -> CommandResult<StatusDto> {
-    state.status()
+    tokio::task::block_in_place(|| state.status())
 }
 
 #[tauri::command]
@@ -416,12 +416,13 @@ pub async fn preview_layout(
 
 #[tauri::command]
 pub async fn pick_library_root(app: tauri::AppHandle) -> CommandResult<Option<String>> {
-    let Some(path) = app.dialog().file().blocking_pick_folder() else {
+    let picked = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(path) = picked else {
         return Ok(None);
     };
-    let path = path
-        .into_path()
-        .map_err(|error| error.to_string())?;
+    let path = path.into_path().map_err(|error| error.to_string())?;
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
@@ -430,12 +431,14 @@ pub async fn set_library_root(
     state: State<'_, AppState>,
     path: String,
 ) -> CommandResult<StatusDto> {
-    let path = PathBuf::from(path);
-    state.set_library_root(&path)?;
-    if let Some(engine) = state.engine(&path) {
-        let _ = engine.manifest().ensure();
-    }
-    state.status()
+    tokio::task::block_in_place(|| {
+        let path = PathBuf::from(path);
+        state.set_library_root(&path)?;
+        if let Some(engine) = state.engine(&path) {
+            let _ = engine.manifest().ensure();
+        }
+        state.status()
+    })
 }
 
 #[tauri::command]

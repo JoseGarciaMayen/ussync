@@ -189,7 +189,7 @@ export default function App() {
     }
   };
 
-  const needsSetup = !status?.libraryRoot || !status?.account;
+  const needsSetup = status !== null && (!status.libraryRoot || !status.account);
 
   return (
     <div className="app">
