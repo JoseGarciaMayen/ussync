@@ -18,6 +18,8 @@ pub struct LibraryLayout {
     pub ignore_segments: Vec<String>,
     #[serde(default)]
     pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub flatten_prefixes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +62,7 @@ impl LibraryLayout {
             },
             ignore_segments: Vec::new(),
             max_depth: None,
+            flatten_prefixes: Vec::new(),
         }
     }
 
@@ -178,6 +181,25 @@ impl LibraryLayout {
             .map(sanitize_segment)
             .filter(|segment| !segment.is_empty())
             .collect();
+        if !self.flatten_prefixes.is_empty() {
+            for prefix in &self.flatten_prefixes {
+                let prefix_segs: Vec<String> = prefix
+                    .split(['/', '\\'])
+                    .map(sanitize_segment)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !prefix_segs.is_empty()
+                    && segments.len() > prefix_segs.len()
+                    && segments[..prefix_segs.len()]
+                        .iter()
+                        .zip(&prefix_segs)
+                        .all(|(a, b)| crate::names::normalize(a) == crate::names::normalize(b))
+                {
+                    segments.truncate(prefix_segs.len());
+                    break;
+                }
+            }
+        }
         if let Some(max_depth) = self.max_depth {
             segments.truncate(max_depth.min(Self::MAX_DEPTH));
         } else {

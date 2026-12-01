@@ -236,6 +236,7 @@ pub async fn scan(state: State<'_, AppState>) -> CommandResult<ScanResultDto> {
 
     let mut documents = Vec::new();
     let mut scanned = 0usize;
+    let mut forbidden_count = 0usize;
     for course in &courses {
         let ev_course = EvCourse {
             id: course.id.clone(),
@@ -243,12 +244,19 @@ pub async fn scan(state: State<'_, AppState>) -> CommandResult<ScanResultDto> {
             course_id: course.remote_id.clone(),
             folder: course.folder.clone(),
         };
-        let found = client
-            .scan_course(&user, &ev_course, &|_| {})
-            .await
-            .map_err(|error| error.to_string())?;
-        documents.extend(found);
-        scanned += 1;
+        match client.scan_course(&user, &ev_course, &|_| {}).await {
+            Ok(found) => {
+                documents.extend(found);
+                scanned += 1;
+            }
+            Err(ussync_net::ev::EvError::Forbidden) => {
+                forbidden_count += 1;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    if scanned == 0 && forbidden_count > 0 {
+        return Err("Enseñanza Virtual ha denegado el acceso a las asignaturas seleccionadas. Prueba a renovar la sesión.".to_string());
     }
     state
         .store
@@ -539,4 +547,194 @@ fn open_with_system(path: &Path, reveal: bool) -> CommandResult<()> {
         }
     }
     Ok(())
+}
+
+fn safe_library_path(root: &Path, rel: &str) -> CommandResult<PathBuf> {
+    let mut out = root.to_path_buf();
+    for part in rel.split(['/', '\\']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() || trimmed == "." {
+            continue;
+        }
+        if trimmed == ".." {
+            return Err("Ruta inválida fuera de la biblioteca.".to_string());
+        }
+        out.push(trimmed);
+    }
+    Ok(out)
+}
+
+fn move_path_safe(from: &Path, to: &Path) -> CommandResult<()> {
+    if from == to {
+        return Ok(());
+    }
+    if to.exists() {
+        return Err(format!("Ya existe «{}» en el destino.", to.display()));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if std::fs::rename(from, to).is_err() {
+        if from.is_dir() {
+            return Err("No se pudo mover la carpeta entre distintos volúmenes.".to_string());
+        }
+        std::fs::copy(from, to).map_err(|error| error.to_string())?;
+        std::fs::remove_file(from).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn move_library_entry(
+    state: State<'_, AppState>,
+    from: String,
+    to_dir: String,
+) -> CommandResult<()> {
+    let root = state
+        .library_root()
+        .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
+    let src = safe_library_path(&root, &from)?;
+    if !src.exists() {
+        return Err("El archivo o carpeta de origen no existe.".to_string());
+    }
+    let name = src
+        .file_name()
+        .ok_or_else(|| "Nombre de origen inválido.".to_string())?;
+    let dest_dir = safe_library_path(&root, &to_dir)?;
+    if src.is_dir() && dest_dir.starts_with(&src) {
+        return Err("No puedes mover una carpeta dentro de sí misma.".to_string());
+    }
+    let dest = dest_dir.join(name);
+    move_path_safe(&src, &dest)?;
+    if let Some(engine) = state.engine(&root) {
+        let _ = engine.reconcile();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn rename_library_entry(
+    state: State<'_, AppState>,
+    path: String,
+    new_name: String,
+) -> CommandResult<()> {
+    let root = state
+        .library_root()
+        .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
+    let clean = new_name.trim();
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean == "." || clean == ".." {
+        return Err("Nombre inválido.".to_string());
+    }
+    let src = safe_library_path(&root, &path)?;
+    if !src.exists() {
+        return Err("El archivo o carpeta no existe.".to_string());
+    }
+    let parent = src.parent().unwrap_or(&root);
+    let dest = parent.join(clean);
+    move_path_safe(&src, &dest)?;
+    if let Some(engine) = state.engine(&root) {
+        let _ = engine.reconcile();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_library_dir(
+    state: State<'_, AppState>,
+    parent: String,
+    name: String,
+) -> CommandResult<()> {
+    let root = state
+        .library_root()
+        .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
+    let clean = name.trim();
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean == "." || clean == ".." {
+        return Err("Nombre de carpeta inválido.".to_string());
+    }
+    let target = safe_library_path(&root, &parent)?.join(clean);
+    std::fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn collect_nested_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> CommandResult<()> {
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || name_str.eq_ignore_ascii_case("Versiones") {
+            continue;
+        }
+        if path.is_dir() {
+            collect_nested_files(&path, base, out)?;
+        } else if path.is_file() && path.parent() != Some(base) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn remove_empty_subdirs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || name_str.eq_ignore_ascii_case("Versiones") {
+            continue;
+        }
+        if path.is_dir() {
+            remove_empty_subdirs(&path);
+            let _ = std::fs::remove_dir(&path);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn flatten_library_dir(
+    state: State<'_, AppState>,
+    dir: String,
+) -> CommandResult<usize> {
+    let root = state
+        .library_root()
+        .ok_or_else(|| "Elige primero una carpeta de biblioteca en Ajustes.".to_string())?;
+    let target = safe_library_path(&root, &dir)?;
+    if !target.is_dir() {
+        return Err("La carpeta seleccionada no existe en el disco.".to_string());
+    }
+
+    let mut nested = Vec::new();
+    collect_nested_files(&target, &target, &mut nested)?;
+    let mut moved = 0usize;
+    for src in nested {
+        let Some(filename) = src.file_name() else {
+            continue;
+        };
+        let dest = target.join(filename);
+        if !dest.exists() {
+            move_path_safe(&src, &dest)?;
+            moved += 1;
+        }
+    }
+    remove_empty_subdirs(&target);
+
+    if let Some(engine) = state.engine(&root) {
+        let clean_dir = dir.trim_matches(['/', '\\']).to_string();
+        if !clean_dir.is_empty() {
+            let mut layout = engine.layout();
+            if !layout
+                .flatten_prefixes
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&clean_dir))
+            {
+                layout.flatten_prefixes.push(clean_dir);
+                let _ = engine.save_layout(&layout);
+            }
+        }
+        let _ = engine.reconcile();
+    }
+
+    Ok(moved)
 }

@@ -365,6 +365,15 @@ function LibraryView({
   const [historyIndex, setHistoryIndex] = useState(0);
   const currentDir = history[historyIndex] ?? "";
   const [showStructure, setShowStructure] = useState(false);
+  const [dragPath, setDragPath] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [actionModal, setActionModal] = useState<
+    | { kind: "mkdir" }
+    | { kind: "rename"; path: string; currentName: string }
+    | { kind: "move"; path: string; currentName: string }
+    | null
+  >(null);
+  const [modalInput, setModalInput] = useState("");
 
   const navigateTo = useCallback(
     (dir: string) => {
@@ -601,6 +610,7 @@ function LibraryView({
       template,
       ignoreSegments: parsedIgnore,
       maxDepth: status?.layout.maxDepth ?? null,
+      flattenPrefixes: status?.layout.flattenPrefixes ?? [],
     };
     const saved = await run("Guardando estructura…", () => api.setLayout(layout));
     if (saved === null) return;
@@ -629,6 +639,52 @@ function LibraryView({
     }
   };
 
+  const handleMove = async (fromPath: string, toDir: string) => {
+    const res = await run("Moviendo elemento…", () => api.moveLibraryEntry(fromPath, toDir));
+    if (res !== null) {
+      notify("Elemento movido y enlaces actualizados.");
+      await load();
+      await refreshStatus();
+    }
+  };
+
+  const handleFlattenHere = async () => {
+    if (!currentDir) return;
+    const moved = await run("Aplanando subcarpetas…", () => api.flattenLibraryDir(currentDir));
+    if (moved !== null) {
+      notify(
+        `Subcarpetas aplanadas en «${currentDir}» (${moved} archivos movidos). Las próximas descargas seguirán esta regla.`,
+      );
+      await load();
+      await refreshStatus();
+    }
+  };
+
+  const submitActionModal = async () => {
+    if (!actionModal) return;
+    const val = modalInput.trim();
+    if (!val && actionModal.kind !== "move") return;
+    if (actionModal.kind === "mkdir") {
+      const res = await run("Creando carpeta…", () => api.createLibraryDir(currentDir, val));
+      if (res !== null) {
+        notify(`Carpeta «${val}» creada.`);
+        setActionModal(null);
+        await load();
+      }
+    } else if (actionModal.kind === "rename") {
+      const res = await run("Renombrando…", () => api.renameLibraryEntry(actionModal.path, val));
+      if (res !== null) {
+        notify("Renombrado correctamente.");
+        setActionModal(null);
+        await load();
+        await refreshStatus();
+      }
+    } else if (actionModal.kind === "move") {
+      setActionModal(null);
+      await handleMove(actionModal.path, val);
+    }
+  };
+
   return (
     <div className="split">
       <aside className="sidebar">
@@ -648,29 +704,6 @@ function LibraryView({
               ? "La carpeta de biblioteca está vacía."
               : "Aún no has elegido carpeta de biblioteca."}
           </p>
-        )}
-        {courses.filter((course) => course.selected).length > 0 && (
-          <>
-            <h3 style={{ marginTop: 18 }}>Asignaturas activas</h3>
-            {courses
-              .filter((course) => course.selected)
-              .map((course) => {
-                const folderName = course.folder ?? course.name;
-                return (
-                  <div
-                    key={course.id}
-                    className={`tree-node ${currentDir === folderName ? "selected" : ""}`}
-                    onClick={() => navigateTo(folderName)}
-                    title={folderName}
-                  >
-                    <span className="tree-label">{folderName}</span>
-                    <span className="tree-count">
-                      {plan.filter((item) => item.courseId === course.id).length}
-                    </span>
-                  </div>
-                );
-              })}
-          </>
         )}
       </aside>
 
@@ -697,7 +730,21 @@ function LibraryView({
           <div className="pathbar">
             <button
               className={`crumb ${currentDir === "" ? "active" : ""}`}
+              style={dropTarget === "" ? { outline: "2px solid var(--accent)" } : undefined}
               onClick={() => navigateTo("")}
+              onDragOver={(e) => {
+                if (dragPath) {
+                  e.preventDefault();
+                  setDropTarget("");
+                }
+              }}
+              onDragLeave={() => setDropTarget(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDropTarget(null);
+                if (dragPath) void handleMove(dragPath, "");
+                setDragPath(null);
+              }}
             >
               <HomeSvg />
               <span>Biblioteca</span>
@@ -710,7 +757,21 @@ function LibraryView({
                   <span className="crumb-sep">/</span>
                   <button
                     className={`crumb ${isLast ? "active" : ""}`}
+                    style={dropTarget === path ? { outline: "2px solid var(--accent)" } : undefined}
                     onClick={() => navigateTo(path)}
+                    onDragOver={(e) => {
+                      if (dragPath && dragPath !== path) {
+                        e.preventDefault();
+                        setDropTarget(path);
+                      }
+                    }}
+                    onDragLeave={() => setDropTarget(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDropTarget(null);
+                      if (dragPath && dragPath !== path) void handleMove(dragPath, path);
+                      setDragPath(null);
+                    }}
                   >
                     {segment}
                   </button>
@@ -718,6 +779,29 @@ function LibraryView({
               );
             })}
           </div>
+          {currentDir && (
+            <button
+              className="sm"
+              onClick={() => void handleFlattenHere()}
+              disabled={!!busy}
+              title="Sube todos los archivos de las subcarpetas aquí y recuerda esta regla para futuras descargas"
+            >
+              Aplanar aquí
+            </button>
+          )}
+          {status?.libraryRoot && (
+            <button
+              className="ghost sm"
+              onClick={() => {
+                setModalInput("");
+                setActionModal({ kind: "mkdir" });
+              }}
+              disabled={!!busy}
+              title="Crear nueva carpeta aquí"
+            >
+              + Carpeta
+            </button>
+          )}
           {status?.libraryRoot && (
             <button
               className="ghost sm"
@@ -734,6 +818,36 @@ function LibraryView({
             {showStructure ? "Ocultar estructura" : "Estructura y destino"}
           </button>
         </div>
+
+        {actionModal && (
+          <div className="explorer-panel">
+            <div className="row">
+              <strong style={{ fontSize: 13 }}>
+                {actionModal.kind === "mkdir" && "Nueva carpeta:"}
+                {actionModal.kind === "rename" && `Renombrar «${actionModal.currentName}»:`}
+                {actionModal.kind === "move" &&
+                  `Mover «${actionModal.currentName}» a carpeta (relativa a la biblioteca, vacío = raíz):`}
+              </strong>
+              <input
+                autoFocus
+                value={modalInput}
+                onChange={(e) => setModalInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void submitActionModal();
+                  if (e.key === "Escape") setActionModal(null);
+                }}
+                placeholder={actionModal.kind === "move" ? "Ej: TAI/Material de Teoría" : "Nombre"}
+                style={{ flex: "1 1 240px" }}
+              />
+              <button className="primary sm" onClick={() => void submitActionModal()} disabled={!!busy}>
+                Aceptar
+              </button>
+              <button className="ghost sm" onClick={() => setActionModal(null)}>
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
 
         {showStructure && (
           <div className="explorer-panel">
@@ -903,6 +1017,32 @@ function LibraryView({
                   <tr
                     key={`dir:${folder.path}`}
                     className="explorer-row clickable"
+                    style={
+                      dropTarget === folder.path
+                        ? { outline: "2px solid var(--accent)", borderRadius: 8 }
+                        : undefined
+                    }
+                    draggable
+                    onDragStart={() => setDragPath(folder.path)}
+                    onDragEnd={() => {
+                      setDragPath(null);
+                      setDropTarget(null);
+                    }}
+                    onDragOver={(e) => {
+                      if (dragPath && dragPath !== folder.path) {
+                        e.preventDefault();
+                        setDropTarget(folder.path);
+                      }
+                    }}
+                    onDragLeave={() => setDropTarget(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDropTarget(null);
+                      if (dragPath && dragPath !== folder.path) {
+                        void handleMove(dragPath, folder.path);
+                      }
+                      setDragPath(null);
+                    }}
                     onClick={() => navigateTo(folder.path)}
                   >
                     <td>
@@ -918,7 +1058,28 @@ function LibraryView({
                     </td>
                     <td className="muted">Carpeta</td>
                     <td />
-                    <td />
+                    <td>
+                      <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          className="ghost sm"
+                          onClick={() => {
+                            setModalInput(currentDir);
+                            setActionModal({ kind: "move", path: folder.path, currentName: folder.name });
+                          }}
+                        >
+                          Mover
+                        </button>
+                        <button
+                          className="ghost sm"
+                          onClick={() => {
+                            setModalInput(folder.name);
+                            setActionModal({ kind: "rename", path: folder.path, currentName: folder.name });
+                          }}
+                        >
+                          Renombrar
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
                 {files.map((entry) => {
@@ -928,6 +1089,12 @@ function LibraryView({
                       <tr
                         key={`disk:${file.relativePath}`}
                         className="explorer-row clickable"
+                        draggable
+                        onDragStart={() => setDragPath(file.relativePath)}
+                        onDragEnd={() => {
+                          setDragPath(null);
+                          setDropTarget(null);
+                        }}
                         onDoubleClick={() => {
                           if (status?.libraryRoot) {
                             void openFile(file.relativePath, false);
@@ -960,10 +1127,29 @@ function LibraryView({
                                 </button>
                                 <button
                                   className="ghost sm"
-                                  onClick={() => void openFile(file.relativePath, true)}
-                                  title="Mostrar en el explorador de archivos"
+                                  onClick={() => {
+                                    setModalInput(currentDir);
+                                    setActionModal({
+                                      kind: "move",
+                                      path: file.relativePath,
+                                      currentName: file.name,
+                                    });
+                                  }}
                                 >
-                                  Carpeta
+                                  Mover
+                                </button>
+                                <button
+                                  className="ghost sm"
+                                  onClick={() => {
+                                    setModalInput(file.name);
+                                    setActionModal({
+                                      kind: "rename",
+                                      path: file.relativePath,
+                                      currentName: file.name,
+                                    });
+                                  }}
+                                >
+                                  Renombrar
                                 </button>
                               </>
                             )}
@@ -981,6 +1167,14 @@ function LibraryView({
                     <tr
                       key={item.key}
                       className={`explorer-row ${item.action === "PRESENT" ? "clickable" : ""}`}
+                      draggable={item.action === "PRESENT"}
+                      onDragStart={() => {
+                        if (item.action === "PRESENT") setDragPath(item.relativePath);
+                      }}
+                      onDragEnd={() => {
+                        setDragPath(null);
+                        setDropTarget(null);
+                      }}
                       onDoubleClick={() => {
                         if (item.action === "PRESENT" && status?.libraryRoot) {
                           void openFile(item.relativePath, false);
@@ -1024,10 +1218,29 @@ function LibraryView({
                               </button>
                               <button
                                 className="ghost sm"
-                                onClick={() => void openFile(item.relativePath, true)}
-                                title="Mostrar en el explorador de archivos"
+                                onClick={() => {
+                                  setModalInput(currentDir);
+                                  setActionModal({
+                                    kind: "move",
+                                    path: item.relativePath,
+                                    currentName: item.filename,
+                                  });
+                                }}
                               >
-                                Carpeta
+                                Mover
+                              </button>
+                              <button
+                                className="ghost sm"
+                                onClick={() => {
+                                  setModalInput(item.filename);
+                                  setActionModal({
+                                    kind: "rename",
+                                    path: item.relativePath,
+                                    currentName: item.filename,
+                                  });
+                                }}
+                              >
+                                Renombrar
                               </button>
                             </>
                           )}
@@ -1054,7 +1267,7 @@ function TreeDir({
   selected: string | null;
   onSelect: (path: string) => void;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const hasChildren = node.directories.length > 0;
   return (
     <div>
@@ -1439,6 +1652,7 @@ function SettingsView({
       template,
       ignoreSegments: parsedIgnore,
       maxDepth: parsedMaxDepth,
+      flattenPrefixes: status?.layout.flattenPrefixes ?? [],
     };
     const result = await run("Guardando estructura…", () => api.setLayout(layout));
     if (result !== null) {

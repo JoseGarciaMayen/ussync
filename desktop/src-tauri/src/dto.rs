@@ -20,6 +20,8 @@ pub struct LayoutDto {
     pub ignore_segments: Vec<String>,
     #[serde(default)]
     pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub flatten_prefixes: Vec<String>,
 }
 
 impl From<LibraryLayout> for LayoutDto {
@@ -28,6 +30,7 @@ impl From<LibraryLayout> for LayoutDto {
             template: layout.template,
             ignore_segments: layout.ignore_segments,
             max_depth: layout.max_depth,
+            flatten_prefixes: layout.flatten_prefixes,
         }
     }
 }
@@ -38,6 +41,7 @@ impl From<LayoutDto> for LibraryLayout {
             template: dto.template,
             ignore_segments: dto.ignore_segments,
             max_depth: dto.max_depth,
+            flatten_prefixes: dto.flatten_prefixes,
         }
     }
 }

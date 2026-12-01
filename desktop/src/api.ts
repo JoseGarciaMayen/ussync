@@ -6,6 +6,7 @@ export interface LayoutDto {
   template: string;
   ignoreSegments: string[];
   maxDepth: number | null;
+  flattenPrefixes: string[];
 }
 
 export interface AccountDto {
@@ -129,4 +130,11 @@ export const api = {
   tree: () => invoke<TreeDirDto | null>("tree"),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+  moveLibraryEntry: (from: string, toDir: string) =>
+    invoke<void>("move_library_entry", { from, toDir }),
+  renameLibraryEntry: (path: string, newName: string) =>
+    invoke<void>("rename_library_entry", { path, newName }),
+  createLibraryDir: (parent: string, name: string) =>
+    invoke<void>("create_library_dir", { parent, name }),
+  flattenLibraryDir: (dir: string) => invoke<number>("flatten_library_dir", { dir }),
 };

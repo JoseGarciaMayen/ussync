@@ -208,7 +208,11 @@ impl EvClient {
         while let Some(pending) = queue.pop_front() {
             let items = match self.paged(&pending.url).await {
                 Ok(items) => items,
-                Err(EvError::Http(400 | 404, _)) if pending.content_id.is_some() => continue,
+                Err(EvError::Http(400 | 404, _) | EvError::Forbidden)
+                    if pending.content_id.is_some() =>
+                {
+                    continue
+                }
                 Err(error) => return Err(error),
             };
             for item in items {
