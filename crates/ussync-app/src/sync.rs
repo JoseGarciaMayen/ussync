@@ -165,11 +165,28 @@ impl SyncEngine {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
+        let eq_opt = |left: Option<&str>, right: Option<&str>| -> bool {
+            match (left, right) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (None, None) => true,
+                _ => false,
+            }
+        };
         effective.config.rules.retain(|rule| {
-            !(rule.action == DownloadAction::Ignore
-                && rule.course_id.as_deref() == Some(course_id)
-                && rule.path_prefix.as_deref() == norm_prefix.as_deref()
-                && rule.name_contains.as_deref() == norm_name.as_deref())
+            let same_course = rule
+                .course_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(course_id));
+            if !same_course {
+                return true;
+            }
+            let same_exact = eq_opt(rule.path_prefix.as_deref(), norm_prefix.as_deref())
+                && eq_opt(rule.name_contains.as_deref(), norm_name.as_deref());
+            let same_file_ignore = !ignored
+                && rule.action == DownloadAction::Ignore
+                && norm_name.is_some()
+                && eq_opt(rule.name_contains.as_deref(), norm_name.as_deref());
+            !(same_exact || same_file_ignore)
         });
         if ignored {
             effective.config.rules.push(Rule {
@@ -187,6 +204,33 @@ impl SyncEngine {
                 enabled: true,
                 created_at: now(),
             });
+        } else if let Some(ref name) = norm_name {
+            let still_covered_by_folder = effective.config.rules.iter().any(|rule| {
+                rule.enabled
+                    && rule.action == DownloadAction::Ignore
+                    && rule
+                        .course_id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(course_id))
+                    && rule.name_contains.is_none()
+            });
+            if still_covered_by_folder {
+                effective.config.rules.push(Rule {
+                    id: format!("allow:{}:{}", course_id, now()),
+                    priority: 200,
+                    source: Some(Source::Ev),
+                    course_id: Some(course_id.to_string()),
+                    path_prefix: norm_prefix,
+                    extension: None,
+                    name_contains: Some(name.clone()),
+                    min_size: None,
+                    max_size: None,
+                    change_kind: None,
+                    action: DownloadAction::AutoDownload,
+                    enabled: true,
+                    created_at: now(),
+                });
+            }
         }
         effective.config.updated_at = now();
         effective.config.updated_by = self.device_id.clone();
