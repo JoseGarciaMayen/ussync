@@ -218,6 +218,28 @@ impl AcademicYear {
             end: captures.get(2)?.as_str().to_string(),
         })
     }
+
+    pub fn start_year(&self) -> Option<i32> {
+        self.start.parse::<i32>().ok()
+    }
+
+    pub fn current_start_year() -> i32 {
+        use chrono::Datelike;
+        let today = chrono::Local::now().date_naive();
+        if today.month() >= 8 {
+            today.year()
+        } else {
+            today.year() - 1
+        }
+    }
+
+    pub fn is_current(course_name: &str, remote_id: &str) -> bool {
+        let year = Self::extract(course_name).or_else(|| Self::extract(remote_id));
+        match year.and_then(|value| value.start_year()) {
+            Some(start) => start == Self::current_start_year(),
+            None => true,
+        }
+    }
 }
 
 /// Coincidencia de segmentos con `*` y `?`, sin distinguir mayúsculas ni acentos.

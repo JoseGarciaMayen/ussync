@@ -31,6 +31,8 @@ export interface CourseDto {
   name: string;
   folder: string | null;
   selected: boolean;
+  academicStart: number | null;
+  isCurrentAcademic: boolean;
 }
 
 export type PlanAction =

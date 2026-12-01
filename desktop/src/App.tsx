@@ -48,7 +48,27 @@ function joinPath(root: string, relative: string): string {
   const sep = root.includes("\\") ? "\\" : "/";
   const cleanRoot = root.replace(/[\\/]+$/, "");
   const cleanRel = relative.replace(/^[\\/]+/, "").replace(/\//g, sep);
-  return `${cleanRoot}${sep}${cleanRel}`;
+  return cleanRel ? `${cleanRoot}${sep}${cleanRel}` : cleanRoot;
+}
+
+function FolderSvg() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z" />
+    </svg>
+  );
+}
+
+function formatAvailableDate(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("es-ES", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export default function App() {
@@ -232,6 +252,7 @@ export default function App() {
             notify={notify}
             run={run}
             refreshStatus={refreshStatus}
+            onPickLibrary={handlePickLibrary}
             onGoSettings={() => setTab("settings")}
           />
         )}
@@ -292,14 +313,33 @@ function LibraryView({
   notify,
   run,
   refreshStatus,
+  onPickLibrary,
   onGoSettings,
-}: CommonProps & { status: StatusDto | null; onGoSettings: () => void }) {
+}: CommonProps & {
+  status: StatusDto | null;
+  onPickLibrary: () => Promise<void>;
+  onGoSettings: () => void;
+}) {
   const [tree, setTree] = useState<TreeDirDto | null>(null);
   const [courses, setCourses] = useState<CourseDto[]>([]);
   const [plan, setPlan] = useState<PlanItemDto[]>([]);
   const [filter, setFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<LibraryFilter>("all");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [currentDir, setCurrentDir] = useState<string>("");
+  const [showStructure, setShowStructure] = useState(false);
+
+  const [template, setTemplate] = useState(status?.layout.template ?? "{asignatura}/{ruta}");
+  const [ignoreText, setIgnoreText] = useState(
+    (status?.layout.ignoreSegments ?? []).join(", "),
+  );
+  const [courseFolderDraft, setCourseFolderDraft] = useState("");
+
+  useEffect(() => {
+    if (status) {
+      setTemplate(status.layout.template);
+      setIgnoreText(status.layout.ignoreSegments.join(", "));
+    }
+  }, [status]);
 
   const load = useCallback(async () => {
     try {
@@ -322,26 +362,111 @@ function LibraryView({
     return () => window.clearInterval(timer);
   }, [load, refreshStatus, status?.libraryRoot, status?.documents]);
 
-  const visible = useMemo(() => {
+  const activeCourse = useMemo(() => {
+    if (!currentDir) return null;
+    const topSegment = currentDir.split("/")[0]?.toLowerCase() ?? "";
+    const fromPlan = plan.find(
+      (item) =>
+        item.relativePath.toLowerCase() === currentDir.toLowerCase() ||
+        item.relativePath.toLowerCase().startsWith(`${currentDir.toLowerCase()}/`),
+    );
+    if (fromPlan) {
+      return courses.find((course) => course.id === fromPlan.courseId) ?? null;
+    }
+    return (
+      courses.find((course) => (course.folder ?? course.name).toLowerCase() === topSegment) ??
+      null
+    );
+  }, [currentDir, courses, plan]);
+
+  useEffect(() => {
+    setCourseFolderDraft(activeCourse?.folder ?? activeCourse?.name ?? "");
+  }, [activeCourse]);
+
+  const breadcrumbs = useMemo(
+    () => (currentDir ? currentDir.split("/").filter(Boolean) : []),
+    [currentDir],
+  );
+
+  const isSearching = filter.trim().length > 0 || statusFilter !== "all";
+
+  const { subfolders, files } = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    return plan.filter((item) => {
-      if (statusFilter === "pending" && item.action !== "NEW" && item.action !== "UPDATE" && item.action !== "MISSING") {
+    const prefix = currentDir ? `${currentDir}/` : "";
+    const folderMap = new Map<string, { name: string; path: string; count: number }>();
+
+    const matchesStatus = (item: PlanItemDto) => {
+      if (
+        statusFilter === "pending" &&
+        item.action !== "NEW" &&
+        item.action !== "UPDATE" &&
+        item.action !== "MISSING"
+      ) {
         return false;
       }
       if (statusFilter === "present" && item.action !== "PRESENT") {
         return false;
       }
-      if (selected) {
-        const folder = selected.toLowerCase();
-        const path = `${item.courseName}/${item.relativePath}`.toLowerCase();
-        if (!path.includes(folder)) return false;
-      }
-      if (needle && !`${item.courseName} ${item.relativePath} ${item.filename}`.toLowerCase().includes(needle)) {
-        return false;
-      }
       return true;
-    });
-  }, [plan, filter, statusFilter, selected]);
+    };
+
+    if (!isSearching) {
+      const findTreeNode = (node: TreeDirDto | null, target: string): TreeDirDto | null => {
+        if (!node) return null;
+        if (node.path === target) return node;
+        for (const child of node.directories) {
+          const hit = findTreeNode(child, target);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const node = findTreeNode(tree, currentDir);
+      if (node) {
+        for (const child of node.directories) {
+          folderMap.set(child.path, {
+            name: child.name,
+            path: child.path,
+            count: child.files,
+          });
+        }
+      }
+    }
+
+    const directFiles: PlanItemDto[] = [];
+    for (const item of plan) {
+      if (!matchesStatus(item)) continue;
+      if (needle && !`${item.courseName} ${item.relativePath} ${item.filename}`.toLowerCase().includes(needle)) {
+        continue;
+      }
+      const normRel = item.relativePath.replace(/^\/+|\/+$/g, "");
+      if (currentDir && normRel !== currentDir && !normRel.startsWith(prefix)) {
+        continue;
+      }
+      if (isSearching) {
+        directFiles.push(item);
+        continue;
+      }
+      const rest = currentDir ? normRel.slice(prefix.length) : normRel;
+      const slashIdx = rest.indexOf("/");
+      if (slashIdx === -1) {
+        directFiles.push(item);
+      } else {
+        const childName = rest.slice(0, slashIdx);
+        const childPath = currentDir ? `${currentDir}/${childName}` : childName;
+        const existing = folderMap.get(childPath);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          folderMap.set(childPath, { name: childName, path: childPath, count: 1 });
+        }
+      }
+    }
+
+    const sortedFolders = Array.from(folderMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, "es"),
+    );
+    return { subfolders: sortedFolders, files: directFiles };
+  }, [plan, tree, currentDir, filter, statusFilter, isSearching]);
 
   const downloadOne = async (key: string) => {
     const result = await run("Descargando documento…", () => api.downloadOne(key));
@@ -366,19 +491,63 @@ function LibraryView({
     }
   };
 
+  const saveAndReorganize = async (applyNow: boolean) => {
+    const parsedIgnore = ignoreText
+      .split(",")
+      .map((segment) => segment.trim())
+      .filter((segment) => segment.length > 0);
+    const layout: LayoutDto = {
+      template,
+      ignoreSegments: parsedIgnore,
+      maxDepth: status?.layout.maxDepth ?? null,
+    };
+    const saved = await run("Guardando estructura…", () => api.setLayout(layout));
+    if (saved === null) return;
+    if (applyNow) {
+      const summary = await run("Reorganizando biblioteca…", () => api.reorganize(true));
+      if (summary) {
+        notify(`Estructura guardada. Movidos ${summary.moved} archivos (${summary.skipped} omitidos).`);
+      }
+    } else {
+      notify("Estructura guardada para las próximas descargas.");
+    }
+    await load();
+    await refreshStatus();
+  };
+
+  const saveActiveCourseFolder = async () => {
+    if (!activeCourse) return;
+    const trimmed = courseFolderDraft.trim();
+    const res = await run("Actualizando carpeta de asignatura…", () =>
+      api.setCourseFolder(activeCourse.id, trimmed.length > 0 ? trimmed : null),
+    );
+    if (res !== null) {
+      notify(`Destino actualizado para ${activeCourse.name}.`);
+      await load();
+      await refreshStatus();
+    }
+  };
+
+  const goUp = () => {
+    if (!currentDir) return;
+    const parts = currentDir.split("/").filter(Boolean);
+    parts.pop();
+    setCurrentDir(parts.join("/"));
+  };
+
   return (
     <div className="split">
       <aside className="sidebar">
-        <h3>Biblioteca</h3>
+        <h3>Explorador</h3>
         <div
-          className={`tree-node ${selected === null ? "selected" : ""}`}
-          onClick={() => setSelected(null)}
+          className={`tree-node ${currentDir === "" ? "selected" : ""}`}
+          onClick={() => setCurrentDir("")}
         >
-          <span className="tree-label">Todos los documentos</span>
+          <span className="tree-label">Biblioteca</span>
           <span className="tree-count">{plan.length}</span>
         </div>
         {tree ? (
-          <TreeDir node={tree} selected={selected} onSelect={setSelected} />
+          <TreeDir node={tree} selected={currentDir} onSelect={setCurrentDir} />
         ) : (
           <p className="muted" style={{ padding: "8px", fontSize: 12.5 }}>
             {status?.libraryRoot
@@ -386,33 +555,186 @@ function LibraryView({
               : "Aún no has elegido carpeta de biblioteca."}
           </p>
         )}
-        {courses.length > 0 && (
+        {courses.filter((course) => course.selected).length > 0 && (
           <>
-            <h3 style={{ marginTop: 18 }}>Asignaturas</h3>
-            {courses.map((course) => (
-              <div
-                key={course.id}
-                className={`tree-node ${selected === course.name ? "selected" : ""}`}
-                onClick={() => setSelected(course.name)}
-                title={course.folder ?? course.name}
-              >
-                <span className="tree-label">{course.folder ?? course.name}</span>
-                <span className="tree-count">
-                  {plan.filter((item) => item.courseId === course.id).length}
-                </span>
-              </div>
-            ))}
+            <h3 style={{ marginTop: 18 }}>Asignaturas activas</h3>
+            {courses
+              .filter((course) => course.selected)
+              .map((course) => {
+                const folderName = course.folder ?? course.name;
+                return (
+                  <div
+                    key={course.id}
+                    className={`tree-node ${currentDir === folderName ? "selected" : ""}`}
+                    onClick={() => setCurrentDir(folderName)}
+                    title={folderName}
+                  >
+                    <span className="tree-label">{folderName}</span>
+                    <span className="tree-count">
+                      {plan.filter((item) => item.courseId === course.id).length}
+                    </span>
+                  </div>
+                );
+              })}
           </>
         )}
       </aside>
 
       <section className="content">
+        <div className="breadcrumbs">
+          <button
+            className="ghost sm"
+            onClick={goUp}
+            disabled={!currentDir}
+            title="Subir un nivel"
+          >
+            ↑
+          </button>
+          <button
+            className={`crumb ${currentDir === "" ? "active" : ""}`}
+            onClick={() => setCurrentDir("")}
+          >
+            Biblioteca
+          </button>
+          {breadcrumbs.map((segment, index) => {
+            const path = breadcrumbs.slice(0, index + 1).join("/");
+            const isLast = index === breadcrumbs.length - 1;
+            return (
+              <span key={path} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <span className="crumb-sep">/</span>
+                <button
+                  className={`crumb ${isLast ? "active" : ""}`}
+                  onClick={() => setCurrentDir(path)}
+                >
+                  {segment}
+                </button>
+              </span>
+            );
+          })}
+          <div className="spacer" />
+          {status?.libraryRoot && (
+            <button
+              className="ghost sm"
+              onClick={() => void api.openPath(joinPath(status.libraryRoot!, currentDir))}
+              title="Abrir esta carpeta en el explorador del sistema"
+            >
+              Abrir carpeta
+            </button>
+          )}
+          <button
+            className={`sm ${showStructure ? "primary" : ""}`}
+            onClick={() => setShowStructure((value) => !value)}
+          >
+            {showStructure ? "Ocultar estructura" : "Estructura y destino"}
+          </button>
+        </div>
+
+        {showStructure && (
+          <div className="explorer-panel">
+            <div className="explorer-panel-head">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>Destino de descarga</div>
+                <div className="mono muted" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {status?.libraryRoot ?? "Sin carpeta configurada"}
+                </div>
+              </div>
+              <button className="sm" onClick={() => void onPickLibrary()} disabled={!!busy}>
+                Cambiar carpeta
+              </button>
+            </div>
+
+            <div className="explorer-panel-body">
+              {activeCourse && (
+                <div className="row">
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    Carpeta de «{activeCourse.name}»:
+                  </span>
+                  <input
+                    value={courseFolderDraft}
+                    onChange={(event) => setCourseFolderDraft(event.target.value)}
+                    style={{ flex: "1 1 220px" }}
+                  />
+                  <button
+                    className="sm"
+                    onClick={() => void saveActiveCourseFolder()}
+                    disabled={!!busy}
+                  >
+                    Guardar nombre
+                  </button>
+                </div>
+              )}
+
+              <div className="row">
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Plantilla:</span>
+                <div className="chips">
+                  {PRESETS.map((preset) => (
+                    <button
+                      key={preset.template}
+                      className={`chip ${template === preset.template ? "active" : ""}`}
+                      onClick={() => setTemplate(preset.template)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="row">
+                <input
+                  value={template}
+                  onChange={(event) => setTemplate(event.target.value)}
+                  placeholder="{asignatura}/{ruta}"
+                  style={{ flex: "1 1 220px" }}
+                />
+                <input
+                  value={ignoreText}
+                  onChange={(event) => setIgnoreText(event.target.value)}
+                  placeholder="Aplanar carpetas (ej: Tema *, Bloque *)"
+                  style={{ flex: "1 1 220px" }}
+                />
+                <button
+                  className="chip"
+                  onClick={() =>
+                    setIgnoreText((prev) =>
+                      prev.toLowerCase().includes("tema *")
+                        ? prev
+                        : prev.trim()
+                          ? `${prev.trim()}, Tema *`
+                          : "Tema *",
+                    )
+                  }
+                  title="Quita las subcarpetas tipo Tema 1, Tema 2 y junta los archivos en la carpeta padre"
+                >
+                  + Aplanar Tema *
+                </button>
+              </div>
+
+              <div className="row">
+                <button
+                  className="sm"
+                  onClick={() => void saveAndReorganize(false)}
+                  disabled={!!busy || !status?.libraryRoot || !status?.account}
+                >
+                  Guardar para nuevas descargas
+                </button>
+                <button
+                  className="primary sm"
+                  onClick={() => void saveAndReorganize(true)}
+                  disabled={!!busy || !status?.libraryRoot || !status?.account}
+                >
+                  Guardar y reorganizar ahora
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="toolbar">
           <input
-            placeholder="Buscar documento o ruta…"
+            placeholder="Buscar en la biblioteca…"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            style={{ minWidth: 260, flex: "0 1 320px" }}
+            style={{ minWidth: 240, flex: "0 1 300px" }}
           />
           <div className="filter-pills">
             <button
@@ -435,7 +757,8 @@ function LibraryView({
             </button>
           </div>
           <span className="muted" style={{ fontSize: 12.5 }}>
-            {visible.length} {visible.length === 1 ? "elemento" : "elementos"}
+            {subfolders.length > 0 && `${subfolders.length} carpetas · `}
+            {files.length} {files.length === 1 ? "archivo" : "archivos"}
           </span>
           <div className="spacer" />
           <button className="ghost sm" onClick={() => void load()} disabled={!!busy}>
@@ -443,13 +766,35 @@ function LibraryView({
           </button>
         </div>
 
-        {visible.length === 0 ? (
+        {subfolders.length > 0 && (
+          <div className="folder-grid">
+            {subfolders.map((folder) => (
+              <button
+                key={folder.path}
+                className="folder-tile"
+                onClick={() => setCurrentDir(folder.path)}
+              >
+                <span className="folder-icon">
+                  <FolderSvg />
+                </span>
+                <span className="folder-meta">
+                  <div className="folder-name">{folder.name}</div>
+                  <div className="folder-sub">
+                    {folder.count} {folder.count === 1 ? "archivo" : "archivos"}
+                  </div>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {files.length === 0 && subfolders.length === 0 ? (
           <div className="empty">
-            <h3>{plan.length === 0 ? "Tu biblioteca está lista para empezar" : "Sin resultados"}</h3>
+            <h3>{plan.length === 0 ? "Tu biblioteca está lista para empezar" : "Carpeta vacía"}</h3>
             <p>
               {plan.length === 0
                 ? "Elige una carpeta en Ajustes, inicia sesión y pulsa Escanear para ver tus apuntes."
-                : "Prueba con otro filtro o limpia la búsqueda."}
+                : "No hay archivos que coincidan en esta ubicación."}
             </p>
             {plan.length === 0 && !status?.libraryRoot && (
               <button className="primary" onClick={onGoSettings}>
@@ -458,64 +803,74 @@ function LibraryView({
             )}
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Documento</th>
-                  <th>Asignatura</th>
-                  <th>Tamaño</th>
-                  <th>Estado</th>
-                  <th style={{ textAlign: "right" }}>Acción</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((item) => (
-                  <tr key={item.key}>
-                    <td>
-                      <div className="filename">{item.filename}</div>
-                      <div className="subpath">{item.relativePath}</div>
-                    </td>
-                    <td className="muted">{item.courseName}</td>
-                    <td className="muted mono">{formatBytes(item.size)}</td>
-                    <td>
-                      <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        {(item.action === "NEW" || item.action === "UPDATE" || item.action === "MISSING") && (
-                          <button
-                            className="primary sm"
-                            onClick={() => void downloadOne(item.key)}
-                            disabled={!!busy}
-                          >
-                            Descargar
-                          </button>
-                        )}
-                        {item.action === "PRESENT" && status?.libraryRoot && (
-                          <>
-                            <button
-                              className="sm"
-                              onClick={() => void openFile(item.relativePath, false)}
-                            >
-                              Abrir
-                            </button>
-                            <button
-                              className="ghost sm"
-                              onClick={() => void openFile(item.relativePath, true)}
-                              title="Mostrar en el explorador de archivos"
-                            >
-                              Carpeta
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
+          files.length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Archivo</th>
+                    <th>Asignatura</th>
+                    <th>Tamaño</th>
+                    <th>Estado</th>
+                    <th style={{ textAlign: "right" }}>Acción</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {files.map((item) => {
+                    const availableLabel =
+                      item.action === "UNAVAILABLE" && item.availableFrom
+                        ? `Disponible ${formatAvailableDate(item.availableFrom)}`
+                        : labelFor(item.action);
+                    return (
+                      <tr key={item.key}>
+                        <td>
+                          <div className="filename">{item.filename}</div>
+                          {isSearching && <div className="subpath">{item.relativePath}</div>}
+                        </td>
+                        <td className="muted">{item.courseName}</td>
+                        <td className="muted mono">{formatBytes(item.size)}</td>
+                        <td>
+                          <span className={`status ${item.action}`}>{availableLabel}</span>
+                        </td>
+                        <td>
+                          <div className="row-actions">
+                            {(item.action === "NEW" ||
+                              item.action === "UPDATE" ||
+                              item.action === "MISSING") && (
+                              <button
+                                className="primary sm"
+                                onClick={() => void downloadOne(item.key)}
+                                disabled={!!busy}
+                              >
+                                Descargar
+                              </button>
+                            )}
+                            {item.action === "PRESENT" && status?.libraryRoot && (
+                              <>
+                                <button
+                                  className="sm"
+                                  onClick={() => void openFile(item.relativePath, false)}
+                                >
+                                  Abrir
+                                </button>
+                                <button
+                                  className="ghost sm"
+                                  onClick={() => void openFile(item.relativePath, true)}
+                                  title="Mostrar en el explorador de archivos"
+                                >
+                                  Carpeta
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
         )}
       </section>
     </div>
@@ -672,6 +1027,8 @@ function CoursesView({
 }: CommonProps & { status: StatusDto | null }) {
   const [courses, setCourses] = useState<CourseDto[]>([]);
   const [folders, setFolders] = useState<Record<string, string>>({});
+  const [showPrevious, setShowPrevious] = useState(false);
+  const [query, setQuery] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -690,6 +1047,19 @@ function CoursesView({
   useEffect(() => {
     void load();
   }, [load, status?.courses]);
+
+  const visibleCourses = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return courses
+      .filter((course) => showPrevious || course.isCurrentAcademic)
+      .filter((course) => !needle || course.name.toLowerCase().includes(needle))
+      .sort((a, b) => {
+        if (a.selected !== b.selected) return a.selected ? -1 : 1;
+        const yearDiff = (b.academicStart ?? -1) - (a.academicStart ?? -1);
+        if (yearDiff !== 0) return yearDiff;
+        return a.name.localeCompare(b.name, "es");
+      });
+  }, [courses, showPrevious, query]);
 
   const handleRefresh = async () => {
     const list = await run("Obteniendo asignaturas de EV…", () => api.refreshCourses());
@@ -729,7 +1099,22 @@ function CoursesView({
     <section className="content">
       <div className="content-narrow">
         <div className="toolbar">
-          <h2 style={{ margin: 0, fontSize: 17 }}>Asignaturas ({courses.length})</h2>
+          <h2 style={{ margin: 0, fontSize: 17 }}>
+            Asignaturas ({visibleCourses.length}
+            {visibleCourses.length !== courses.length ? ` de ${courses.length}` : ""})
+          </h2>
+          <input
+            placeholder="Filtrar asignatura…"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            style={{ minWidth: 200 }}
+          />
+          <button
+            className={`sm ${showPrevious ? "primary" : ""}`}
+            onClick={() => setShowPrevious((value) => !value)}
+          >
+            {showPrevious ? "Solo actuales" : "Ver anteriores"}
+          </button>
           <div className="spacer" />
           <button
             className="primary"
@@ -740,10 +1125,14 @@ function CoursesView({
           </button>
         </div>
 
-        {courses.length === 0 ? (
+        {visibleCourses.length === 0 ? (
           <div className="empty">
-            <h3>Sin asignaturas todavía</h3>
-            <p>Inicia sesión y pulsa «Actualizar desde EV» para listar tus cursos.</p>
+            <h3>{courses.length === 0 ? "Sin asignaturas todavía" : "No hay asignaturas del curso actual"}</h3>
+            <p>
+              {courses.length === 0
+                ? "Inicia sesión y pulsa «Actualizar desde EV» para listar tus cursos."
+                : "Pulsa «Ver anteriores» para mostrar asignaturas de cursos pasados."}
+            </p>
           </div>
         ) : (
           <div className="table-wrap">
@@ -757,7 +1146,7 @@ function CoursesView({
                 </tr>
               </thead>
               <tbody>
-                {courses.map((course) => (
+                {visibleCourses.map((course) => (
                   <tr key={course.id}>
                     <td>
                       <input

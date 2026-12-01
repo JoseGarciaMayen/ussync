@@ -128,6 +128,22 @@ pub async fn verify_session(state: State<'_, AppState>) -> CommandResult<bool> {
     Ok(valid)
 }
 
+fn course_to_dto(course: ussync_core::model::Course) -> CourseDto {
+    let academic_start = ussync_core::layout::AcademicYear::extract(&course.name)
+        .or_else(|| ussync_core::layout::AcademicYear::extract(&course.remote_id))
+        .and_then(|year| year.start_year());
+    let is_current_academic =
+        ussync_core::layout::AcademicYear::is_current(&course.name, &course.remote_id);
+    CourseDto {
+        id: course.id,
+        name: course.name,
+        folder: course.folder,
+        selected: course.selected,
+        academic_start,
+        is_current_academic,
+    }
+}
+
 #[tauri::command]
 pub async fn refresh_courses(state: State<'_, AppState>) -> CommandResult<Vec<CourseDto>> {
     let cookies = session_cookies(&state)?;
@@ -145,15 +161,7 @@ pub async fn refresh_courses(state: State<'_, AppState>) -> CommandResult<Vec<Co
     )
     .await
     .map_err(|error| error.to_string())?;
-    Ok(courses
-        .into_iter()
-        .map(|course| CourseDto {
-            id: course.id,
-            name: course.name,
-            folder: course.folder,
-            selected: course.selected,
-        })
-        .collect())
+    Ok(courses.into_iter().map(course_to_dto).collect())
 }
 
 #[tauri::command]
@@ -165,15 +173,7 @@ pub async fn list_courses(state: State<'_, AppState>) -> CommandResult<Vec<Cours
         .store
         .courses(&account_id)
         .map_err(|error| error.to_string())?;
-    Ok(courses
-        .into_iter()
-        .map(|course| CourseDto {
-            id: course.id,
-            name: course.name,
-            folder: course.folder,
-            selected: course.selected,
-        })
-        .collect())
+    Ok(courses.into_iter().map(course_to_dto).collect())
 }
 
 #[tauri::command]
@@ -214,10 +214,22 @@ pub async fn scan(state: State<'_, AppState>) -> CommandResult<ScanResultDto> {
         .ok_or_else(|| "Inicia sesión primero.".to_string())?;
     let user = user_from_account(&account);
     let client = EvClient::new(cookies);
-    let courses = state
+    let mut stored_courses = state
         .store
         .courses(&account.id)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    if stored_courses.is_empty() {
+        stored_courses = ussync_app::sync::refresh_courses(
+            &state.store,
+            &account.id,
+            &client,
+            &user,
+            Source::Ev,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    let courses = stored_courses
         .into_iter()
         .filter(|course| course.selected)
         .collect::<Vec<_>>();

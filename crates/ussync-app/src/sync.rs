@@ -463,13 +463,16 @@ pub async fn refresh_courses(
         .into_iter()
         .map(|course| {
             let previous = existing.iter().find(|known| known.id == course.id);
+            let selected = previous.map(|known| known.selected).unwrap_or_else(|| {
+                ussync_core::layout::AcademicYear::is_current(&course.name, &course.course_id)
+            });
             Course {
                 id: course.id,
                 source,
                 remote_id: course.course_id,
                 name: course.name,
                 folder: previous.and_then(|known| known.folder.clone()),
-                selected: previous.map(|known| known.selected).unwrap_or(true),
+                selected,
                 last_seen: now(),
             }
         })

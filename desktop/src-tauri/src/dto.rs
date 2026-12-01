@@ -63,6 +63,8 @@ pub struct CourseDto {
     pub name: String,
     pub folder: Option<String>,
     pub selected: bool,
+    pub academic_start: Option<i32>,
+    pub is_current_academic: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
