@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::hash::sha256_file;
-use crate::names::{normalize, safe_name, sanitize_segment, same_relative_path};
+use crate::names::{normalize, safe_name, sanitize_segment};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryFile {
@@ -59,6 +59,8 @@ pub struct LibraryIndex {
     pub files: Vec<LibraryFile>,
     pub directories: Vec<LibraryDirectory>,
     file_count_by_directory: HashMap<String, usize>,
+    file_by_rel_lower: HashMap<String, usize>,
+    files_by_normalized_name: HashMap<String, Vec<usize>>,
 }
 
 impl LibraryIndex {
@@ -135,7 +137,18 @@ impl LibraryIndex {
         }
 
         let mut file_count_by_directory: HashMap<String, usize> = HashMap::new();
-        for file in files.iter() {
+        let mut file_by_rel_lower: HashMap<String, usize> = HashMap::with_capacity(files.len());
+        let mut files_by_normalized_name: HashMap<String, Vec<usize>> =
+            HashMap::with_capacity(files.len());
+        for (idx, file) in files.iter().enumerate() {
+            file_by_rel_lower.insert(
+                file.relative_path.replace('\\', "/").to_ascii_lowercase(),
+                idx,
+            );
+            files_by_normalized_name
+                .entry(file.normalized_name.clone())
+                .or_default()
+                .push(idx);
             let mut path = parent_of(&file.relative_path);
             loop {
                 *file_count_by_directory.entry(path.clone()).or_default() += 1;
@@ -151,6 +164,8 @@ impl LibraryIndex {
             files,
             directories,
             file_count_by_directory,
+            file_by_rel_lower,
+            files_by_normalized_name,
         })
     }
 
@@ -160,6 +175,8 @@ impl LibraryIndex {
             files: Vec::new(),
             directories: Vec::new(),
             file_count_by_directory: HashMap::new(),
+            file_by_rel_lower: HashMap::new(),
+            files_by_normalized_name: HashMap::new(),
         }
     }
 
@@ -182,43 +199,80 @@ impl LibraryIndex {
         if query.filename.trim().is_empty() || self.files.is_empty() {
             return None;
         }
-        let available: Vec<&LibraryFile> = self
-            .files
+        let excluded_keys: HashSet<String> = query
+            .exclude_relative_paths
             .iter()
-            .filter(|file| !self.is_excluded(file, &query.exclude_relative_paths))
+            .map(|value| value.replace('\\', "/").to_ascii_lowercase())
             .collect();
-        if available.is_empty() {
-            return None;
-        }
+        let is_excluded = |file: &LibraryFile| -> bool {
+            if excluded_keys.is_empty() {
+                return false;
+            }
+            let rel = file.relative_path.replace('\\', "/").to_ascii_lowercase();
+            if excluded_keys.contains(&rel) {
+                return true;
+            }
+            let abs = file
+                .path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            excluded_keys.contains(&abs)
+        };
 
         if let Some(expected) = query
             .expected_relative_path
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
-            if let Some(file) = available
-                .iter()
-                .find(|file| same_relative_path(&file.relative_path, expected))
-            {
-                return Some((*file).clone());
+            let expected_key = expected.replace('\\', "/").to_ascii_lowercase();
+            if let Some(&idx) = self.file_by_rel_lower.get(&expected_key) {
+                let file = &self.files[idx];
+                if !is_excluded(file) {
+                    return Some(file.clone());
+                }
             }
         }
 
         let safe = safe_name(&query.filename);
         let normalized = normalize(&query.filename);
         let normalized_safe = normalize(&safe);
-        let by_name: Vec<&LibraryFile> = available
-            .iter()
-            .copied()
-            .filter(|file| {
-                file.name.eq_ignore_ascii_case(&query.filename)
-                    || file.name.eq_ignore_ascii_case(&safe)
-                    || file.normalized_name == normalized
-                    || file.normalized_name == normalized_safe
-            })
-            .collect();
+        let mut by_name: Vec<&LibraryFile> = Vec::new();
+        if let Some(indices) = self.files_by_normalized_name.get(&normalized) {
+            for &idx in indices {
+                let file = &self.files[idx];
+                if !is_excluded(file) {
+                    by_name.push(file);
+                }
+            }
+        }
+        if normalized_safe != normalized {
+            if let Some(indices) = self.files_by_normalized_name.get(&normalized_safe) {
+                for &idx in indices {
+                    let file = &self.files[idx];
+                    if !is_excluded(file) && !by_name.iter().any(|existing| existing.relative_path == file.relative_path) {
+                        by_name.push(file);
+                    }
+                }
+            }
+        }
         if let Some(file) = self.pick(&by_name, query, &hash) {
             return Some(file);
+        }
+
+        if query.size.is_none_or(|size| size == 0)
+            && query.sha256.as_deref().is_none_or(str::is_empty)
+        {
+            return None;
+        }
+
+        let available: Vec<&LibraryFile> = if excluded_keys.is_empty() {
+            self.files.iter().collect()
+        } else {
+            self.files.iter().filter(|file| !is_excluded(file)).collect()
+        };
+        if available.is_empty() {
+            return None;
         }
 
         if let Some(size) = query.size.filter(|size| *size > 0) {
@@ -315,13 +369,6 @@ impl LibraryIndex {
         } else {
             None
         }
-    }
-
-    fn is_excluded(&self, file: &LibraryFile, excluded: &HashSet<String>) -> bool {
-        excluded.iter().any(|value| {
-            same_relative_path(&file.relative_path, value)
-                || same_relative_path(&file.path.to_string_lossy(), value)
-        })
     }
 
     /// Devuelve las carpetas de primer nivel que parecen contener una asignatura.
