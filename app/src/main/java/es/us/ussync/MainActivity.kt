@@ -56,6 +56,7 @@ import es.us.ussync.ui.SyncIcon
 import es.us.ussync.ui.academicStart
 import es.us.ussync.ui.isCurrentAcademic
 import es.us.ussync.ui.prefetchLibraryPreview
+import es.us.ussync.storage.LibraryLayout
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -698,6 +699,95 @@ private fun BlockedExtensionsSetting(value: String, onChange: (String) -> Unit) 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LibraryLayoutSetting(value: String?, onChange: (String) -> Unit) {
+    val saved = value?.trim().takeIf { !it.isNullOrBlank() } ?: LibraryLayout.DEFAULT_TEMPLATE
+    val presets = LibraryLayout.PRESETS
+    var custom by remember(saved) {
+        mutableStateOf(if (presets.any { it.first == saved }) "" else saved)
+    }
+    var customMode by remember(saved) {
+        mutableStateOf(presets.none { it.first == saved })
+    }
+    val selected = if (customMode) custom.trim().ifBlank { LibraryLayout.DEFAULT_TEMPLATE } else saved
+
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Estructura de carpetas", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Así se organizan las descargas nuevas dentro de la carpeta de la biblioteca.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            presets.forEach { (template, label) ->
+                val active = !customMode && saved == template
+                Surface(
+                    onClick = { customMode = false; onChange(template) },
+                    shape = RoundedCornerShape(99.dp),
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Text(label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Surface(
+                onClick = {
+                    if (!customMode) custom = saved
+                    customMode = true
+                },
+                shape = RoundedCornerShape(99.dp),
+                color = if (customMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = if (customMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            ) {
+                Text("Personalizada", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        if (customMode) {
+            OutlinedTextField(
+                value = custom,
+                onValueChange = { custom = it },
+                label = { Text("Plantilla") },
+                supportingText = { Text("Usa / para separar carpetas. El nombre del archivo se añade solo.") },
+                singleLine = false,
+                minLines = 2,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Tokens disponibles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LibraryLayout.TOKENS.forEach { (token, label) ->
+                    Surface(
+                        onClick = { custom += token },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ) {
+                        Text("$token · $label", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            FilledTonalButton(
+                onClick = { onChange(custom.trim().ifBlank { LibraryLayout.DEFAULT_TEMPLATE }) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Guardar estructura") }
+        }
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Vista previa", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Biblioteca /", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(LibraryLayout.preview(selected), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            }
+        }
+        Text(
+            "Solo se aplica a descargas nuevas. Los archivos que ya tienes se actualizan donde estén, aunque los muevas o renombres desde el PC con Syncthing: USSync los reconoce y no crea copias duplicadas.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun SettingPicker(label: String, value: String, options: List<Pair<String, String>>, onSelected: (String) -> Unit, supporting: String? = null) {
     var expanded by remember { mutableStateOf(false) }
@@ -871,6 +961,9 @@ private fun Settings(
         item { EditorialCard { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             SettingsToggleRow("Solo con Wi‑Fi", "Evita usar datos móviles antes de iniciar cada descarga.", wifiOnly, wifi)
         } } }
+
+        item { SettingsSection({ FolderIcon(MaterialTheme.colorScheme.primary, Modifier.size(20.dp)) }, "Biblioteca", "Organización") }
+        item { EditorialCard { LibraryLayoutSetting(settings["library_layout"]) { setting("library_layout", it) } } }
 
         item { SettingsSection({ SyncIcon(MaterialTheme.colorScheme.primary, Modifier.size(20.dp)) }, "Consultas automáticas", "Gestión inteligente") }
         val intervals = listOf("0" to "Solo manualmente", "60" to "Cada hora", "360" to "Cada 6 horas", "1440" to "Una vez al día")

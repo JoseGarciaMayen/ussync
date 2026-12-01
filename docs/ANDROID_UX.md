@@ -11,6 +11,7 @@ La versión visible de la aplicación se toma de `versionName` de Gradle y apare
 - Tema claro, oscuro y según el sistema, persistente; barra inferior con iconos coherentes y etiquetas.
 - Inicio con configuración inicial de sesión/carpeta, pendientes, actividad y búsqueda de novedades.
 - Asignaturas con búsqueda, selección persistente y edición de carpeta mediante diálogo.
+- Ajustes de Biblioteca con presets de estructura y plantilla personalizada, vista previa y tokens documentados. Los cambios afectan a descargas nuevas; los archivos existentes se actualizan donde estén y no se duplican al moverlos desde otro dispositivo.
 - Políticas por asignatura: preguntar, descargar automáticamente o ignorar. Las reglas de carpeta tienen prioridad; las más profundas prevalecen. Se aplican a pendientes durante la siguiente consulta, sin tocar los pospuestos ni borrar descargas.
 - Novedades con búsqueda por archivo, asignatura o ruta, selección múltiple y por asignatura, descargar/posponer/ignorar y deshacer las dos últimas acciones.
 - Creación de reglas desde un documento, con explicación del alcance antes de confirmar. Gestión de reglas en Ajustes.

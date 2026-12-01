@@ -4,6 +4,7 @@ import android.content.Context
 import es.us.ussync.blackboard.EvDocument
 import es.us.ussync.data.*
 import es.us.ussync.storage.LibraryDownloader
+import es.us.ussync.storage.LibraryLayout
 import es.us.ussync.storage.LocalFileState
 import es.us.ussync.sync.SyncLocks
 import kotlinx.coroutines.sync.withLock
@@ -98,18 +99,32 @@ suspend fun downloadTeachingSelection(context: Context, selection: SeviusSelecti
     val published = client.documents(SeviusSubject(selection.subjectCode, course.name, selection.center), catalog.setting("sevius_degree") ?: "247")
     val project = requireNotNull(published.firstOrNull { it.kind == "proyecto" && it.value == selection.projectValue }) { "Ese proyecto ya no está publicado. Revisa el año y el grupo." }
     val program = requireNotNull(published.firstOrNull { it.kind == "programa" && it.value == project.program }) { "No se encontró el programa asociado al proyecto." }
+    val layout = LibraryLayout.fromSetting(catalog.setting("library_layout"))
     for (item in listOf(program, project)) {
         val temp = File.createTempFile("sevius-", ".pdf", context.cacheDir)
         try {
             client.download(item, temp)
             val key = "sevius:${course.remoteId}:${item.kind}:${item.value}"
-            val doc = EvDocument(key, course.folder ?: course.name, listOf("Información docente"), "${item.label}.pdf", item.value, temp.length())
+            val doc = EvDocument(
+                key = key,
+                courseName = course.name,
+                path = listOf("Información docente"),
+                filename = "${item.label}.pdf",
+                revision = item.value,
+                size = temp.length(),
+                courseFolder = course.folder,
+            )
             SyncLocks.publication.withLock {
                 val previous = catalog.latestDownload(key)
-                val file = LibraryDownloader(context).publish(tree, doc, temp, previous?.let { LocalFileState(it.targetUri, it.sha256) })
+                val file = LibraryDownloader(context).publish(
+                    tree, doc, temp,
+                    previous?.let { LocalFileState(it.targetUri, it.sha256, it.relativePath, it.filename, it.bytes) },
+                    layout = layout,
+                )
                 if (previous?.sha256 != file.sha256 || previous.targetUri != file.uri) catalog.recordDownload(DownloadRecordEntity(
                     documentKey = key, remoteRevision = item.value, targetUri = file.uri, sha256 = file.sha256,
-                    bytes = temp.length(), result = "DOWNLOADED", createdAt = Instant.now().toString()))
+                    bytes = temp.length(), result = "DOWNLOADED", createdAt = Instant.now().toString(),
+                    relativePath = file.relativePath, filename = file.filename))
             }
         } finally { temp.delete() }
     }

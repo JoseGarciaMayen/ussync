@@ -5,10 +5,21 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import es.us.ussync.blackboard.EvDocument
 import es.us.ussync.storage.LibraryDownloader
-import java.text.Normalizer
+import es.us.ussync.storage.LibraryIndex
+import es.us.ussync.storage.LibraryLayout
+import es.us.ussync.storage.LibraryNames
+import es.us.ussync.storage.LocalDirectoryNode
+import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/**
+ * Time a download record is left untouched after its file disappears. Syncthing can
+ * make a file vanish for a while while it moves it between devices; clearing the
+ * download state immediately would queue a duplicate copy.
+ */
+private const val MISSING_GRACE_MS = 12 * 60 * 60 * 1000L
 
 /**
  * Removes year prefixes, transversal groups, codes, and extra tags from subject names.
@@ -57,181 +68,161 @@ fun subjectInitials(courseName: String): Set<String> {
     return results
 }
 
+internal fun normalizeForMatching(text: String): String = LibraryNames.normalize(text)
+
+private fun courseIdOf(documentKey: String): String = documentKey.split(":").getOrElse(1) { "" }
+
+private fun uriReadable(context: Context, uri: String): Boolean {
+    val parsed = runCatching { Uri.parse(uri) }.getOrNull() ?: return false
+    return runCatching {
+        context.contentResolver.openInputStream(parsed)?.use { true } ?: false
+    }.getOrElse {
+        runCatching {
+            DocumentFile.fromSingleUri(context, parsed)?.exists() == true
+        }.getOrDefault(false)
+    }
+}
+
 /**
- * Clears stale download markers when the user removed the local file.
- * Safe against tree URI grant issues: never clears if tree is inaccessible.
+ * Repairs the link between a download record and its file before deciding that a
+ * document is missing.
+ *
+ * The stored SAF URI is not stable: moving or renaming a folder on a PC and syncing it
+ * with Syncthing changes it. If the file can be found elsewhere in the library, the
+ * record is updated instead of clearing the download state, so the app never downloads
+ * a second copy at the old Enseñanza Virtual path.
+ *
+ * Returns only the keys that are genuinely absent from the library.
  */
 suspend fun CatalogDao.reconcileMissingDownloads(context: Context, treeUri: String? = null): Set<String> {
     if (treeUri.isNullOrBlank()) return emptySet()
     val root = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(treeUri)) }.getOrNull()
-    if (root == null || !root.exists() || !root.canRead()) {
-        return emptySet()
-    }
-    val missing = allDownloads()
-        .distinctBy { it.documentKey }
-        .filter { record ->
-            val uri = runCatching { Uri.parse(record.targetUri) }.getOrNull() ?: return@filter true
-            val exists = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { true } ?: false
-            }.getOrElse {
-                runCatching {
-                    DocumentFile.fromSingleUri(context, uri)?.exists() == true
-                }.getOrDefault(false)
+    if (root == null || !root.exists() || !root.canRead()) return emptySet()
+
+    val latest = latestDownloadRecords()
+    if (latest.isEmpty()) return emptySet()
+
+    val dead = mutableListOf<DownloadRecordEntity>()
+    for (record in latest) {
+        if (uriReadable(context, record.targetUri)) {
+            // Backfill metadata for records created before schema 7 so future moves
+            // can be matched by name and path too. This also clears a previous
+            // missing mark when the file reappears.
+            if (record.filename.isBlank() || record.missingSince != null) {
+                val name = runCatching {
+                    DocumentFile.fromSingleUri(context, Uri.parse(record.targetUri))?.name
+                }.getOrNull()
+                if (!name.isNullOrBlank()) {
+                    updateDownloadLink(record.id, record.targetUri, record.relativePath, name)
+                }
             }
-            !exists
+        } else {
+            dead += record
         }
-        .map { it.documentKey }
-        .toSet()
-    missing.forEach { key -> clearDownloadState(key) }
+    }
+    if (dead.isEmpty()) return emptySet()
+
+    val index = LibraryIndex(context, treeUri) { LibraryDownloader(context).digest(it) }
+    // An empty listing is treated as a transient SAF failure, never as "the user
+    // deleted everything". Clearing every record would trigger a mass re-download.
+    if (index.files.isEmpty()) return emptySet()
+
+    val layout = LibraryLayout.fromSetting(setting("library_layout"))
+    val documents = documents(dead.map { it.documentKey }).associateBy { it.key }
+    val courseFolders = evCourses().associate { it.remoteId to it.folder }
+    val claimed = mutableSetOf<String>()
+    val missing = mutableSetOf<String>()
+    val now = Instant.now()
+
+    for (record in dead) {
+        val remote = documents[record.documentKey]
+        val folder = remote?.courseId?.let { courseFolders[it] }?.takeIf { it.isNotBlank() }
+        val preferredFolder = folder
+            ?: record.relativePath.substringBefore('/', "").takeIf { it.isNotBlank() }
+            ?: remote?.courseName
+        val expectedPath = record.relativePath.takeIf { it.isNotBlank() }
+            ?: remote?.let {
+                layout.relativePath(
+                    EvDocument(
+                        key = it.key,
+                        courseName = it.courseName,
+                        path = it.relativePath.split("/").filter { segment -> segment.isNotBlank() },
+                        filename = it.filename,
+                        revision = it.revision,
+                        size = it.size,
+                        availableFrom = it.availableFrom,
+                        courseFolder = folder,
+                    ),
+                )
+            }
+
+        val found = index.findExisting(
+            filename = record.filename.ifBlank { remote?.filename.orEmpty() },
+            size = record.bytes.takeIf { it > 0 } ?: remote?.size,
+            expectedRelativePath = expectedPath,
+            preferredFolder = preferredFolder,
+            sha256 = record.sha256.takeIf { it.isNotBlank() },
+            excludeUris = claimed,
+        )
+        if (found != null) {
+            updateDownloadLink(record.id, found.uri, found.relativePath, found.name)
+            claimed += found.uri
+        } else {
+            // Do not trust a single failed lookup: Syncthing may still be moving the
+            // file. Only after the grace period is the document considered deleted.
+            val since = record.missingSince?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            val elapsed = since?.let { Duration.between(it, now).toMillis() }
+            when {
+                since == null -> markDownloadMissing(record.id, now.toString())
+                // Unreadable timestamp: restart the grace period instead of leaving
+                // the record stuck forever.
+                elapsed == null -> markDownloadMissing(record.id, now.toString())
+                elapsed >= MISSING_GRACE_MS -> {
+                    clearDownloadState(record.documentKey)
+                    missing += record.documentKey
+                }
+            }
+        }
+    }
     return missing
 }
 
-internal fun normalizeForMatching(text: String): String {
-    val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
-    return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-        .lowercase()
-        .replace(Regex("[^a-z0-9]"), "")
-}
-
-private data class ScannedLocalFile(
-    val file: DocumentFile,
-    val relativePath: String,
-    val name: String,
-    val normName: String,
-)
-
-private fun scanDirectoryFiles(dir: DocumentFile, currentPath: String = ""): List<ScannedLocalFile> {
-    val result = mutableListOf<ScannedLocalFile>()
-    val children = runCatching { dir.listFiles() }.getOrNull() ?: return emptyList()
-    for (child in children) {
-        val childName = child.name ?: continue
-        if (child.isDirectory) {
-            if (!childName.startsWith(".") && childName != "Versiones") {
-                val next = if (currentPath.isEmpty()) childName else "$currentPath/$childName"
-                result += scanDirectoryFiles(child, next)
-            }
-        } else if (!child.isDirectory) {
-            val next = if (currentPath.isEmpty()) childName else "$currentPath/$childName"
-            result += ScannedLocalFile(child, next, childName, normalizeForMatching(childName))
-        }
-    }
-    return result
-}
-
 /**
- * Índice en memoria de la biblioteca local, construido antes de empezar un escaneo.
- * Permite decidir, en cuanto se descubre un documento remoto, si ya existe localmente
- * para no mostrarlo como pendiente durante el escaneo. La reconciliación completa al
- * final del escaneo sigue siendo la fuente de verdad para registrar descargas.
+ * In-memory view of the library used during a scan. It avoids showing a document as
+ * pending when a copy already exists anywhere in the tree, even if the user moved it.
  */
 class LocalLibraryIndex(
     context: Context,
     treeUri: String?,
     private val courseFolders: Map<String, String?>,
     private val courseNames: Map<String, String>,
+    private val layout: LibraryLayout = LibraryLayout.DEFAULT,
+    private val latestDownloads: Map<String, DownloadRecordEntity> = emptyMap(),
 ) {
-    private val rootDirs: List<DocumentFile>
-    private val dirFilesMap: Map<String, List<ScannedLocalFile>>
-    private val courseDirs = mutableMapOf<String, DocumentFile?>()
-    private val claimedDirs = mutableSetOf<String>()
+    private val index = LibraryIndex(context, treeUri) { LibraryDownloader(context).digest(it) }
     private val claimedUris = mutableSetOf<String>()
     private val mutex = Mutex()
 
-    init {
-        val root = treeUri?.takeIf { it.isNotBlank() }?.let { uri ->
-            runCatching { DocumentFile.fromTreeUri(context, Uri.parse(uri)) }.getOrNull()
-        }
-        if (root == null || !root.exists() || !root.canRead()) {
-            rootDirs = emptyList()
-            dirFilesMap = emptyMap()
-        } else {
-            rootDirs = runCatching { root.listFiles() }.getOrNull()
-                ?.filter { it.isDirectory && !it.name.orEmpty().startsWith(".") }
-                .orEmpty()
-            dirFilesMap = rootDirs.associate { it.uri.toString() to scanDirectoryFiles(it) }
-        }
-    }
-
     suspend fun alreadyExists(document: EvDocument): Boolean = mutex.withLock {
-        val courseId = document.key.split(":").getOrElse(1) { "" }
-        val courseDir = courseDirs.getOrPut(courseId) { findCourseDir(courseId, document) }
-            ?: return@withLock false
-        val localFiles = dirFilesMap[courseDir.uri.toString()].orEmpty()
-        if (localFiles.isEmpty()) return@withLock false
-
-        val expectedRelPath = (document.path + document.filename).joinToString("/")
-        val normFilename = normalizeForMatching(document.filename)
-        val normSafeFilename = normalizeForMatching(LibraryDownloader.safeName(document.filename))
-        val baseNameNorm = normalizeForMatching(document.filename.substringBeforeLast('.'))
-        val extension = document.filename.substringAfterLast('.', "")
-
-        var matched = localFiles.firstOrNull {
-            it.file.uri.toString() !in claimedUris &&
-                it.relativePath.equals(expectedRelPath, ignoreCase = true)
-        }
-        if (matched == null) {
-            matched = localFiles.firstOrNull {
-                it.file.uri.toString() !in claimedUris &&
-                    (it.name.equals(document.filename, ignoreCase = true) ||
-                        it.name.equals(LibraryDownloader.safeName(document.filename), ignoreCase = true))
-            }
-        }
-        if (matched == null) {
-            matched = localFiles.firstOrNull {
-                it.file.uri.toString() !in claimedUris &&
-                    (it.normName == normFilename || it.normName == normSafeFilename)
-            }
-        }
-        if (matched == null && extension.isNotBlank() && baseNameNorm.length >= 4) {
-            matched = localFiles.firstOrNull {
-                it.file.uri.toString() !in claimedUris &&
-                    it.name.substringAfterLast('.', "").equals(extension, ignoreCase = true) &&
-                    normalizeForMatching(it.name.substringBeforeLast('.')) == baseNameNorm
-            }
-        }
-        if (matched != null) claimedUris += matched.file.uri.toString()
-        matched != null
-    }
-
-    private fun findCourseDir(courseId: String, sample: EvDocument): DocumentFile? {
-        val customFolder = courseFolders[courseId]?.trim().orEmpty()
-        val courseName = courseNames[courseId]?.ifBlank { sample.courseName }?.trim().orEmpty()
-        val cleanCourse = cleanCourseName(courseName)
-        val initials = subjectInitials(courseName)
-        val normCustom = if (customFolder.isNotBlank()) normalizeForMatching(customFolder) else ""
-        val normCourse = if (courseName.isNotBlank()) normalizeForMatching(courseName) else ""
-        val normCleanCourse = if (cleanCourse.isNotBlank()) normalizeForMatching(cleanCourse) else ""
-        val safeCustom = if (customFolder.isNotBlank()) LibraryDownloader.safeName(customFolder) else ""
-        val safeCourse = if (courseName.isNotBlank()) LibraryDownloader.safeName(courseName) else ""
-
-        var courseDir = rootDirs.firstOrNull { dir ->
-            val dirName = dir.name ?: return@firstOrNull false
-            if (dir.uri.toString() in claimedDirs) return@firstOrNull false
-            val normDir = normalizeForMatching(dirName)
-            dirName.equals(customFolder, ignoreCase = true) ||
-                dirName.equals(safeCustom, ignoreCase = true) ||
-                dirName.equals(courseName, ignoreCase = true) ||
-                dirName.equals(cleanCourse, ignoreCase = true) ||
-                dirName.equals(safeCourse, ignoreCase = true) ||
-                (normCustom.isNotBlank() && normDir == normCustom) ||
-                (normCleanCourse.isNotBlank() && normDir == normCleanCourse) ||
-                (normCourse.isNotBlank() && normDir == normCourse) ||
-                dirName.uppercase() in initials ||
-                normDir.uppercase() in initials ||
-                (normCustom.isNotBlank() && normCustom.length >= 3 && (normDir.contains(normCustom) || (normDir.length >= 3 && normCustom.contains(normDir)))) ||
-                (normCleanCourse.isNotBlank() && normDir.length >= 4 && (normDir.contains(normCleanCourse) || normCleanCourse.contains(normDir)))
-        }
-        if (courseDir == null) {
-            val normSample = normalizeForMatching(sample.filename)
-            courseDir = rootDirs.firstOrNull { dir ->
-                if (dir.uri.toString() in claimedDirs) return@firstOrNull false
-                dirFilesMap[dir.uri.toString()].orEmpty().any {
-                    it.normName == normSample || it.name.equals(sample.filename, ignoreCase = true)
-                }
-            }
-        }
-        if (courseDir != null) claimedDirs += courseDir.uri.toString()
-        return courseDir
+        if (index.files.isEmpty()) return@withLock false
+        // The file exists, but the platform published a newer revision: it is not
+        // "already downloaded" for the current revision.
+        val record = latestDownloads[document.key]
+        if (record != null && record.remoteRevision != document.revision) return@withLock false
+        val courseId = courseIdOf(document.key)
+        val folder = courseFolders[courseId]?.takeIf { it.isNotBlank() }
+            ?: document.courseFolder
+            ?: courseNames[courseId]
+            ?: document.courseName
+        val located = index.findExisting(
+            filename = document.filename,
+            size = document.size,
+            expectedRelativePath = layout.relativePath(document.copy(courseFolder = folder)),
+            preferredFolder = folder,
+            excludeUris = claimedUris,
+        ) ?: return@withLock false
+        claimedUris += located.uri
+        true
     }
 }
 
@@ -253,155 +244,93 @@ suspend fun CatalogDao.reconcileExistingLibraryFiles(
     onCourseFolderDiscovered: ((courseId: String, folderName: String) -> Unit)? = null,
 ): Set<String> {
     if (treeUri.isNullOrBlank() || documents.isEmpty()) return emptySet()
-    val root = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(treeUri)) }.getOrNull() ?: return emptySet()
-    if (!root.exists() || !root.canRead()) return emptySet()
-
-    val rootDirs = runCatching { root.listFiles() }.getOrNull()
-        ?.filter { it.isDirectory && !it.name.orEmpty().startsWith(".") }
-        .orEmpty()
-    if (rootDirs.isEmpty()) return emptySet()
-
     val downloader = LibraryDownloader(context)
+    val index = LibraryIndex(context, treeUri, downloader::digest)
+    if (index.root == null || index.files.isEmpty()) return emptySet()
+
+    val layout = LibraryLayout.fromSetting(setting("library_layout"))
+    val latest = latestDownloadRecords().associateBy { it.documentKey }
     val recognized = mutableSetOf<String>()
+    val claimedUris = mutableSetOf<String>()
+    val claimedDirs = mutableSetOf<String>()
     val now = Instant.now().toString()
 
-    // Pre-scan all directories once, keyed by URI string
-    val dirFilesMap = rootDirs.associate { it.uri.toString() to scanDirectoryFiles(it) }
-
-    // Group documents by courseId
-    val docsByCourse = documents.groupBy { it.key.split(":").getOrElse(1) { "" } }
-    val claimedDirs = mutableSetOf<String>()
-
-    for ((courseId, courseDocs) in docsByCourse) {
+    for ((courseId, courseDocs) in documents.groupBy { courseIdOf(it.key) }) {
         val customFolder = courseFolders[courseId]?.trim().orEmpty()
         val courseName = courseDocs.firstOrNull()?.courseName?.trim().orEmpty()
-        val cleanCourse = cleanCourseName(courseName)
-        val initials = subjectInitials(courseName)
+        val courseDir = findCourseDirectory(index, customFolder, courseName, courseDocs, claimedDirs)
+        if (courseDir != null) claimedDirs += courseDir.uri
 
-        val normCustom = if (customFolder.isNotBlank()) normalizeForMatching(customFolder) else ""
-        val normCourse = if (courseName.isNotBlank()) normalizeForMatching(courseName) else ""
-        val normCleanCourse = if (cleanCourse.isNotBlank()) normalizeForMatching(cleanCourse) else ""
-        val safeCustom = if (customFolder.isNotBlank()) LibraryDownloader.safeName(customFolder) else ""
-        val safeCourse = if (courseName.isNotBlank()) LibraryDownloader.safeName(courseName) else ""
-
-        // 1. Find matching course folder in root
-        var courseDir = rootDirs.firstOrNull { dir ->
-            val dirName = dir.name ?: return@firstOrNull false
-            if (dir.uri.toString() in claimedDirs) return@firstOrNull false
-            val normDir = normalizeForMatching(dirName)
-
-            // Direct name matches
-            dirName.equals(customFolder, ignoreCase = true) ||
-            dirName.equals(safeCustom, ignoreCase = true) ||
-            dirName.equals(courseName, ignoreCase = true) ||
-            dirName.equals(cleanCourse, ignoreCase = true) ||
-            dirName.equals(safeCourse, ignoreCase = true) ||
-            // Normalized name matches (handles accents, punctuation)
-            (normCustom.isNotBlank() && normDir == normCustom) ||
-            (normCleanCourse.isNotBlank() && normDir == normCleanCourse) ||
-            (normCourse.isNotBlank() && normDir == normCourse) ||
-            // Acronym / initials match (e.g. "IE", "GL", "AED", "FVC", "PD", "TAI")
-            dirName.uppercase() in initials ||
-            normDir.uppercase() in initials ||
-            // Substring containment (e.g. folder "Fisica" vs course "1050012 - FISICA GENERAL")
-            (normCustom.isNotBlank() && normCustom.length >= 3 && (normDir.contains(normCustom) || (normDir.length >= 3 && normCustom.contains(normDir)))) ||
-            (normCleanCourse.isNotBlank() && normDir.length >= 4 && (normDir.contains(normCleanCourse) || normCleanCourse.contains(normDir)))
-        }
-
-        // 2. Content-based matching fallback:
-        // If not matched by name/acronym, check which folder in rootDirs contains the files of this course!
-        if (courseDir == null) {
-            val candidateScores = rootDirs.filter { it.uri.toString() !in claimedDirs }.map { dir ->
-                val files = dirFilesMap[dir.uri.toString()].orEmpty()
-                val score = courseDocs.count { doc ->
-                    val normDoc = normalizeForMatching(doc.filename)
-                    val normSafeDoc = normalizeForMatching(LibraryDownloader.safeName(doc.filename))
-                    files.any { it.normName == normDoc || it.normName == normSafeDoc || it.name.equals(doc.filename, ignoreCase = true) }
-                }
-                dir to score
-            }.filter { it.second > 0 }.sortedByDescending { it.second }
-
-            courseDir = candidateScores.firstOrNull()?.first
-        }
-
-        if (courseDir == null) continue
-        claimedDirs += courseDir.uri.toString()
-
-        val dirName = courseDir.name.orEmpty()
-        // If the course folder was not persisted yet or differed, persist it now!
-        if (customFolder.isBlank() || customFolder != dirName) {
-            updateCourseFolder(courseId, dirName)
-            onCourseFolderDiscovered?.invoke(courseId, dirName)
-        }
-
-        val localFiles = dirFilesMap[courseDir.uri.toString()].orEmpty()
-        if (localFiles.isEmpty()) continue
-
-        // Track local files already claimed to avoid duplicate matches
-        val claimedUris = mutableSetOf<String>()
-
+        val preferredFolder = courseDir?.name ?: customFolder.ifBlank { courseName }
         for (doc in courseDocs) {
-            val expectedRelPath = (doc.path + doc.filename).joinToString("/")
-            val normFilename = normalizeForMatching(doc.filename)
-            val normSafeFilename = normalizeForMatching(LibraryDownloader.safeName(doc.filename))
-            val baseNameNorm = normalizeForMatching(doc.filename.substringBeforeLast('.'))
-            val extension = doc.filename.substringAfterLast('.', "")
+            val record = latest[doc.key]
+            val effectiveDoc = doc.copy(courseFolder = customFolder.ifBlank { courseName })
+            val expectedPath = record?.relativePath?.takeIf { it.isNotBlank() }
+                ?: layout.relativePath(effectiveDoc)
+            val found = index.findExisting(
+                filename = doc.filename,
+                size = record?.bytes?.takeIf { it > 0 } ?: doc.size,
+                expectedRelativePath = expectedPath,
+                preferredFolder = preferredFolder,
+                sha256 = record?.sha256?.takeIf { it.isNotBlank() },
+                excludeUris = claimedUris,
+            ) ?: continue
+            claimedUris += found.uri
 
-            // 1. Exact relative path match
-            var matched = localFiles.firstOrNull {
-                it.file.uri.toString() !in claimedUris &&
-                it.relativePath.equals(expectedRelPath, ignoreCase = true)
-            }
-
-            // 2. Exact filename match (case-insensitive) anywhere under course
-            if (matched == null) {
-                matched = localFiles.firstOrNull {
-                    it.file.uri.toString() !in claimedUris &&
-                    (it.name.equals(doc.filename, ignoreCase = true) ||
-                     it.name.equals(LibraryDownloader.safeName(doc.filename), ignoreCase = true))
+            // The file exists, but the platform published a newer revision. Do not
+            // mark it as downloaded: repair the link so the update lands in the file
+            // the user organised, and let the normal change detection queue it.
+            if (record != null && record.remoteRevision != doc.revision) {
+                if (record.targetUri != found.uri || record.relativePath != found.relativePath || record.missingSince != null) {
+                    updateDownloadLink(record.id, found.uri, found.relativePath, found.name)
                 }
+                continue
             }
 
-            // 3. Normalized filename match (accents / punctuation removed)
-            if (matched == null) {
-                matched = localFiles.firstOrNull {
-                    it.file.uri.toString() !in claimedUris &&
-                    (it.normName == normFilename || it.normName == normSafeFilename)
-                }
-            }
+            // If there is no trusted baseline hash, compute it from the file we just
+            // found. Otherwise a future remote update would look like a user edit.
+            val hash = record?.sha256?.takeIf { it.isNotBlank() }
+                ?: runCatching { downloader.digest(found.file) }.getOrDefault("")
 
-            // 4. Same extension and identical normalized base name. No substring matching:
-            // "Tema 2.pdf" must not claim "Tema 2 - Ampliación.pdf" and hide it as if it
-            // had already been downloaded.
-            if (matched == null && extension.isNotBlank() && baseNameNorm.length >= 4) {
-                matched = localFiles.firstOrNull {
-                    it.file.uri.toString() !in claimedUris &&
-                    it.name.substringAfterLast('.', "").equals(extension, ignoreCase = true) &&
-                    normalizeForMatching(it.name.substringBeforeLast('.')) == baseNameNorm
-                }
-            }
-
-            val existingFile = matched?.file ?: continue
-            val targetUriString = existingFile.uri.toString()
-            claimedUris += targetUriString
-
-            val fileSize = existingFile.length()
-            val existingDownload = latestDownload(doc.key)
-            val hash = existingDownload?.sha256?.takeIf { it.isNotBlank() } ?: ""
-
-            if (existingDownload == null || existingDownload.targetUri != targetUriString) {
-                recordDownload(DownloadRecordEntity(
-                    documentKey = doc.key,
-                    remoteRevision = doc.revision,
-                    targetUri = targetUriString,
-                    sha256 = hash,
-                    bytes = fileSize,
-                    result = "DOWNLOADED",
-                    createdAt = now,
-                ))
+            when {
+                record == null -> recordDownload(
+                    DownloadRecordEntity(
+                        documentKey = doc.key,
+                        remoteRevision = doc.revision,
+                        targetUri = found.uri,
+                        sha256 = hash,
+                        bytes = found.size,
+                        result = "DOWNLOADED",
+                        createdAt = now,
+                        relativePath = found.relativePath,
+                        filename = found.name,
+                    ),
+                )
+                // Backfill a missing baseline hash only once, and only if it worked.
+                record.sha256.isBlank() && hash.isNotBlank() -> recordDownload(
+                    DownloadRecordEntity(
+                        documentKey = doc.key,
+                        remoteRevision = doc.revision,
+                        targetUri = found.uri,
+                        sha256 = hash,
+                        bytes = found.size,
+                        result = "DOWNLOADED",
+                        createdAt = now,
+                        relativePath = found.relativePath,
+                        filename = found.name,
+                    ),
+                )
+                record.targetUri != found.uri || record.relativePath != found.relativePath || record.missingSince != null ->
+                    updateDownloadLink(record.id, found.uri, found.relativePath, found.name)
             }
             markDownloaded(doc.key, hash, doc.revision)
-            recognized.add(doc.key)
+            recognized += doc.key
+        }
+
+        val discoveredFolder = courseDir?.name
+        if (!discoveredFolder.isNullOrBlank() && (customFolder.isBlank() || customFolder != discoveredFolder)) {
+            updateCourseFolder(courseId, discoveredFolder)
+            onCourseFolderDiscovered?.invoke(courseId, discoveredFolder)
         }
     }
 
@@ -412,4 +341,77 @@ suspend fun CatalogDao.reconcileExistingLibraryFiles(
     }
 
     return recognized
+}
+
+private fun findCourseDirectory(
+    index: LibraryIndex,
+    customFolder: String,
+    courseName: String,
+    courseDocs: List<EvDocument>,
+    claimedDirs: Set<String>,
+): LocalDirectoryNode? {
+    val byName = index.directories
+        .filter { it.uri !in claimedDirs && directoryMatches(it.name, customFolder, courseName) }
+        .sortedBy { it.depth }
+    byName.firstOrNull()?.let { return it }
+
+    // Content-based fallback: which folder contains the documents of this course?
+    // It scores the proportion of files that belong to the course, not the raw count,
+    // so a grouping folder such as "Grado" never wins over "Grado/Asignatura" just
+    // because it contains more courses.
+    val matchesByDirectory = mutableMapOf<String, Int>()
+    val seen = mutableSetOf<String>()
+    for (doc in courseDocs) {
+        for (node in index.filesByNormalizedName[LibraryNames.normalize(doc.filename)].orEmpty()) {
+            if (!seen.add(node.uri)) continue
+            var path = node.parentPath
+            while (true) {
+                matchesByDirectory[path] = (matchesByDirectory[path] ?: 0) + 1
+                if (path.isEmpty()) break
+                path = path.substringBeforeLast('/', "")
+            }
+        }
+    }
+    val scored = index.directories
+        .filter { it.uri !in claimedDirs }
+        .mapNotNull { dir ->
+            val matches = matchesByDirectory[dir.relativePath] ?: return@mapNotNull null
+            if (matches <= 0) return@mapNotNull null
+            val total = index.fileCountByDirectory[dir.relativePath]?.coerceAtLeast(matches) ?: matches
+            val precision = matches.toDouble() / total
+            // Reward both the number of matches and how specific the folder is.
+            Triple(dir, matches * precision, matches)
+        }
+        .sortedWith(
+            compareByDescending<Triple<LocalDirectoryNode, Double, Int>> { it.second }
+                .thenByDescending { it.third }
+                .thenBy { it.first.depth },
+        )
+    return scored.firstOrNull()?.first
+}
+
+private fun directoryMatches(dirName: String, customFolder: String, courseName: String): Boolean {
+    val cleanCourse = cleanCourseName(courseName)
+    val initials = subjectInitials(courseName)
+    val normDir = LibraryNames.normalize(dirName)
+    val normCustom = LibraryNames.normalize(customFolder)
+    val normCourse = LibraryNames.normalize(courseName)
+    val normCleanCourse = LibraryNames.normalize(cleanCourse)
+    val safeCustom = if (customFolder.isNotBlank()) LibraryNames.safeName(customFolder) else ""
+    val safeCourse = if (courseName.isNotBlank()) LibraryNames.safeName(courseName) else ""
+
+    return dirName.equals(customFolder, ignoreCase = true) ||
+        (safeCustom.isNotBlank() && dirName.equals(safeCustom, ignoreCase = true)) ||
+        dirName.equals(courseName, ignoreCase = true) ||
+        dirName.equals(cleanCourse, ignoreCase = true) ||
+        (safeCourse.isNotBlank() && dirName.equals(safeCourse, ignoreCase = true)) ||
+        (normCustom.isNotBlank() && normDir == normCustom) ||
+        (normCleanCourse.isNotBlank() && normDir == normCleanCourse) ||
+        (normCourse.isNotBlank() && normDir == normCourse) ||
+        dirName.uppercase() in initials ||
+        normDir.uppercase() in initials ||
+        (normCustom.length >= 3 &&
+            (normDir.contains(normCustom) || (normDir.length >= 3 && normCustom.contains(normDir)))) ||
+        (normCleanCourse.isNotBlank() && normDir.length >= 4 &&
+            (normDir.contains(normCleanCourse) || normCleanCourse.contains(normDir)))
 }

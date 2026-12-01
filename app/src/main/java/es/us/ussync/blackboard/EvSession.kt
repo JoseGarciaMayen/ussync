@@ -23,7 +23,9 @@ import es.us.ussync.data.cleanCourseName
 import es.us.ussync.data.normalizeForMatching
 import es.us.ussync.data.subjectInitials
 import es.us.ussync.storage.LibraryDownloader
+import es.us.ussync.storage.LibraryLayout
 import es.us.ussync.storage.LibraryLocationStore
+import es.us.ussync.storage.LocalFileState
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -98,6 +100,12 @@ data class EvDocument(
     val revision: String?,
     val size: Long?,
     val availableFrom: String? = null,
+    /**
+     * Folder chosen by the user for this subject. [courseName] keeps the full name
+     * published by the platform so the layout template can use it, for example to
+     * detect the academic year.
+     */
+    val courseFolder: String? = null,
 )
 
 internal fun resolveItemParents(parents: List<String>, title: String): List<String> {
@@ -896,9 +904,16 @@ class EvSessionViewModel(application: Application) : AndroidViewModel(applicatio
         val current = mutableState.value as? EvSessionState.Authenticated ?: return@launch
         val remote = catalog.document(item.documentKey) ?: return@launch
         val savedCourse = catalog.evCourses().firstOrNull { it.remoteId == remote.courseId }
+        val layout = LibraryLayout.fromSetting(catalog.setting("library_layout"))
         val doc = EvDocument(
-            remote.key, savedCourse?.folder ?: remote.courseName, remote.relativePath.takeIf { it.isNotBlank() }?.split("/").orEmpty(),
-            remote.filename, remote.revision, remote.size, remote.availableFrom,
+            key = remote.key,
+            courseName = savedCourse?.name ?: remote.courseName,
+            path = remote.relativePath.takeIf { it.isNotBlank() }?.split("/").orEmpty(),
+            filename = remote.filename,
+            revision = remote.revision,
+            size = remote.size,
+            availableFrom = remote.availableFrom,
+            courseFolder = savedCourse?.folder,
         )
         if (doc.availableFrom != null && es.us.ussync.ui.isFutureDate(doc.availableFrom)) {
             val formatted = es.us.ussync.ui.localDateShort(doc.availableFrom)
@@ -930,12 +945,15 @@ class EvSessionViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
             } }
-            val previous = catalog.latestDownload(remote.key)?.let { es.us.ussync.storage.LocalFileState(it.targetUri, it.sha256) }
+            val previous = catalog.latestDownload(remote.key)?.let {
+                LocalFileState(it.targetUri, it.sha256, it.relativePath, it.filename, it.bytes)
+            }
             val published = publicationLock.withLock { withContext(Dispatchers.IO) { LibraryDownloader(getApplication<Application>())
-                .publish(library, doc, downloaded, previous) } }
+                .publish(library, doc, downloaded, previous, layout = layout) } }
             catalog.recordDownload(DownloadRecordEntity(
                 documentKey = remote.key, remoteRevision = remote.revision, targetUri = published.uri,
                 sha256 = published.sha256, bytes = downloaded.length(), result = "DOWNLOADED", createdAt = Instant.now().toString(),
+                relativePath = published.relativePath, filename = published.filename,
             ))
             catalog.markDownloaded(remote.key, published.sha256, remote.revision)
             catalog.updateInboxState(item.inboxId, "DOWNLOADED", Instant.now().toString())
@@ -1093,11 +1111,14 @@ class EvSessionViewModel(application: Application) : AndroidViewModel(applicatio
                 catalog.documentsForCourses(selected.map { it.id }).associateBy { it.key }
             val blocked = parseExtensionList(catalog.setting("blocked_extensions"))
             val libraryTree = catalog.setting("library_tree_uri")
+            val layout = LibraryLayout.fromSetting(catalog.setting("library_layout"))
             val localIndex = LocalLibraryIndex(
                 getApplication<Application>(),
                 libraryTree,
                 selected.associate { it.id to it.folder },
                 selected.associate { it.id to it.name },
+                layout,
+                catalog.latestDownloadRecords().associateBy { it.documentKey },
             )
             val earlyRecognized = mutableSetOf<String>()
             val documents = blackboardClient.documents(current.user, selected, catalog) { batch ->

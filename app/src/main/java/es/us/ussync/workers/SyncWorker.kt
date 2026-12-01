@@ -17,6 +17,7 @@ import es.us.ussync.BuildConfig
 import es.us.ussync.blackboard.*
 import es.us.ussync.data.*
 import es.us.ussync.storage.LibraryDownloader
+import es.us.ussync.storage.LibraryLayout
 import es.us.ussync.storage.LocalFileState
 import es.us.ussync.sync.SyncLocks
 import es.us.ussync.data.reconcileMissingDownloads
@@ -133,15 +134,18 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             if (courses.isEmpty()) return@withContext Result.success()
             val client = BlackboardClient()
             val blocked = parseExtensionList(catalog.setting("blocked_extensions"))
+            val libraryTree = catalog.setting("library_tree_uri")
+            val layout = LibraryLayout.fromSetting(catalog.setting("library_layout"))
             if (!forceDownload) SyncLocks.scan.withLock {
                 val courseIds = courses.map { it.remoteId }
                 val previous = catalog.documentsForCourses(courseIds).associateBy { it.key }
-                val libraryTree = catalog.setting("library_tree_uri")
                 val localIndex = LocalLibraryIndex(
                     applicationContext,
                     libraryTree,
                     courses.associate { it.remoteId to it.folder },
                     courses.associate { it.remoteId to it.name },
+                    layout,
+                    catalog.latestDownloadRecords().associateBy { it.documentKey },
                 )
                 val earlyRecognized = mutableSetOf<String>()
                 val documents = client.documents(
@@ -159,6 +163,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 catalog.recordEvScan(documents, courseIds, missingDownloads, blocked, existingFiles + earlyRecognized, previous)
                 catalog.putSetting(AppSettingsEntity("last_scan", Instant.now().toString()))
             }
+            // Forced downloads skip the scan. Repair moved files anyway before
+            // publishing, so a reorganisation never creates a second copy.
+            if (forceDownload && libraryTree != null) {
+                catalog.reconcileMissingDownloads(applicationContext, libraryTree)
+            }
             val rules = catalog.savedRules()
             val defaultAction = catalog.setting("default_action") ?: "ASK"
             val courseIds = courses.map { it.remoteId }.toSet()
@@ -171,22 +180,36 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 }
                 if (action != "AUTO_DOWNLOAD") continue
                 if (item.availableFrom != null && es.us.ussync.ui.isFutureDate(item.availableFrom)) continue
-                val tree = catalog.setting("library_tree_uri") ?: continue
+                val tree = libraryTree ?: continue
                 if (catalog.setting("wifi_only") != "false") {
                     val network = applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
                     if (network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) != true) continue
                 }
                 val remote = catalog.document(item.documentKey) ?: continue
                 val course = courses.first { it.remoteId == remote.courseId }
-                val doc = EvDocument(remote.key, course.folder ?: course.name, remote.relativePath.split('/').filter { it.isNotBlank() }, remote.filename, remote.revision, remote.size, remote.availableFrom)
+                val doc = EvDocument(
+                    key = remote.key,
+                    courseName = course.name,
+                    path = remote.relativePath.split('/').filter { it.isNotBlank() },
+                    filename = remote.filename,
+                    revision = remote.revision,
+                    size = remote.size,
+                    availableFrom = remote.availableFrom,
+                    courseFolder = course.folder,
+                )
                 val temp = File.createTempFile("background-", ".part", applicationContext.cacheDir)
                 try {
                     client.download(user, doc, temp)
                     SyncLocks.publication.withLock {
-                        val previous = catalog.latestDownload(remote.key)?.let { LocalFileState(it.targetUri, it.sha256) }
-                        val file = LibraryDownloader(applicationContext).publish(tree, doc, temp, previous)
-                        catalog.recordDownload(DownloadRecordEntity(documentKey = remote.key, remoteRevision = remote.revision, targetUri = file.uri,
-                            sha256 = file.sha256, bytes = temp.length(), result = if (forceDownload) "DOWNLOADED" else "AUTO_DOWNLOADED", createdAt = Instant.now().toString()))
+                        val previous = catalog.latestDownload(remote.key)?.let {
+                            LocalFileState(it.targetUri, it.sha256, it.relativePath, it.filename, it.bytes)
+                        }
+                        val file = LibraryDownloader(applicationContext).publish(tree, doc, temp, previous, layout = layout)
+                        catalog.recordDownload(DownloadRecordEntity(
+                            documentKey = remote.key, remoteRevision = remote.revision, targetUri = file.uri,
+                            sha256 = file.sha256, bytes = temp.length(), result = if (forceDownload) "DOWNLOADED" else "AUTO_DOWNLOADED",
+                            createdAt = Instant.now().toString(), relativePath = file.relativePath, filename = file.filename,
+                        ))
                         catalog.markDownloaded(remote.key, file.sha256, remote.revision)
                         catalog.updateInboxState(item.inboxId, "DOWNLOADED", Instant.now().toString())
                     }

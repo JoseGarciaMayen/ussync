@@ -73,6 +73,18 @@ data class DownloadRecordEntity(
     val bytes: Long,
     val result: String,
     val createdAt: String,
+    /**
+     * Where the file lives inside the library, and its real name. Used to find a
+     * document again after the user moves or renames it (for example from a PC with
+     * Syncthing). Empty on records created before schema version 7.
+     */
+    val relativePath: String = "",
+    val filename: String = "",
+    /**
+     * First scan in which the file could not be found. A short grace period avoids
+     * re-downloading while Syncthing is still moving files between devices.
+     */
+    val missingSince: String? = null,
 )
 
 data class AutomaticDownload(
@@ -305,8 +317,23 @@ interface CatalogDao {
     @Query("SELECT * FROM download_records ORDER BY id DESC")
     suspend fun allDownloads(): List<DownloadRecordEntity>
 
+    /** Latest record per document, without loading the whole download history. */
+    @Query("""
+        SELECT r.* FROM download_records r
+        JOIN (SELECT documentKey, MAX(id) AS maxId FROM download_records GROUP BY documentKey) latest
+          ON r.id = latest.maxId
+    """)
+    suspend fun latestDownloadRecords(): List<DownloadRecordEntity>
+
     @Insert
     suspend fun recordDownload(record: DownloadRecordEntity)
+
+    @Query("UPDATE download_records SET targetUri = :uri, relativePath = :relativePath, filename = :filename, missingSince = NULL WHERE id = :id")
+    suspend fun updateDownloadLink(id: Long, uri: String, relativePath: String, filename: String)
+
+    /** Starts the grace period before a missing file is considered deleted for good. */
+    @Query("UPDATE download_records SET missingSince = :since WHERE id = :id")
+    suspend fun markDownloadMissing(id: Long, since: String)
 
     @Query("UPDATE remote_documents SET lastDownloadedHash = :hash, lastDownloadedRevision = :revision WHERE `key` = :key")
     suspend fun markDownloaded(key: String, hash: String, revision: String?)
@@ -513,7 +540,7 @@ data class ChangeSummary(val new: Int, val updated: Int, val unchanged: Int, val
         ContentCacheEntity::class,
         GradeSnapshotEntity::class,
     ],
-    version = 6,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -577,9 +604,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val migration6To7 = object : Migration(6, 7) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Guardar la ruta real permite reencontrar un archivo aunque el usuario
+                // reorganice la biblioteca desde otro dispositivo con Syncthing.
+                database.execSQL("ALTER TABLE `download_records` ADD COLUMN `relativePath` TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE `download_records` ADD COLUMN `filename` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        private val migration7To8 = object : Migration(7, 8) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Un archivo puede desaparecer un momento al sincronizarse con otro
+                // dispositivo. Este sello evita borrar el estado de descarga y volver
+                // a bajarlo mientras Syncthing termina de moverlo.
+                database.execSQL("ALTER TABLE `download_records` ADD COLUMN `missingSince` TEXT")
+            }
+        }
+
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context, AppDatabase::class.java, "ussync.db")
-                .addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6)
+                .addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8)
                 .build()
                 .also { instance = it }
         }

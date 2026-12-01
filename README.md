@@ -31,7 +31,9 @@ flowchart TD
 - **Reglas personalizables y filtros:**
   - Descarga automática, preguntar o ignorar por asignatura, carpeta, extensión o tamaño máximo en MB.
   - Bloqueo de extensiones específicas (vídeos pesados, audios, etc.) para ahorrar espacio y datos móviles.
-- **Protección de apuntes anotados:** Si editas o anotas un PDF localmente, su hash cambia; si el profesor publica una versión nueva del documento, USSync no sobrescribe tus notas, sino que descarga la revisión conservando tus archivos.
+- **Organización personalizable:** elige la estructura de carpetas de la biblioteca con una plantilla (`{asignatura}`, `{curso}`, `{ruta}`, `{extension}`, `{origen}`) o con los presets incluidos. Las descargas nuevas respetan esa estructura.
+- **Sin duplicados al reorganizar:** si mueves o renombras carpetas en el PC y Syncthing las replica en el teléfono, USSync reconoce los archivos por ruta, nombre, tamaño y hash, actualiza su ubicación interna y sigue actualizando el archivo donde lo dejaste. No vuelve a descargarlo en la ruta antigua.
+- **Protección de apuntes anotados:** Si editas o anotas un PDF localmente, su hash cambia; si el profesor publica una versión nueva del documento, USSync no sobrescribe tus notas, sino que descarga la revisión en una carpeta `Versiones/` junto al archivo, conservando tus apuntes.
 - **Sincronización en segundo plano:** Integración con Android WorkManager con opciones de frecuencia, ahorro de batería, restricción de solo Wi-Fi y pausa en horario nocturno.
 - **Actualizaciones automáticas:** El instalador integrado comprueba GitHub Releases, descarga las nuevas versiones con barra de progreso y solicita la actualización directamente en tu dispositivo sin necesidad de entrar a navegadores o descargar manualmente.
 
