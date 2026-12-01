@@ -2760,6 +2760,7 @@ function DownloadsView({
     children: PendingFolderNode[];
     files: PlanItemDto[];
     totalCount: number;
+    items: PlanItemDto[];
   }
 
   const { rootTree, allFolderPaths } = useMemo(() => {
@@ -2792,6 +2793,7 @@ function DownloadsView({
             children: sub.children,
             files: sub.files.sort((a, b) => a.filename.localeCompare(b.filename, "es")),
             totalCount: subItems.length,
+            items: subItems,
           };
         });
       return { children, files: direct };
@@ -2837,6 +2839,47 @@ function DownloadsView({
     }
   };
 
+  const ignoreFolder = async (node: PendingFolderNode, depth: number) => {
+    await run(`Ignorando carpeta «${node.name}»…`, async () => {
+      const byCourse = new Map<string, PlanItemDto[]>();
+      for (const item of node.items) {
+        const list = byCourse.get(item.courseId);
+        if (list) list.push(item);
+        else byCourse.set(item.courseId, [item]);
+      }
+      for (const [courseId, courseItems] of byCourse.entries()) {
+        if (depth === 0) {
+          await api.setEvIgnore(courseId, null, null, true);
+          continue;
+        }
+        const splitPaths = courseItems.map((i) => i.evPath.split("/").filter(Boolean));
+        let common = splitPaths[0] ?? [];
+        for (let i = 1; i < splitPaths.length; i++) {
+          const cur = splitPaths[i]!;
+          let k = 0;
+          while (k < common.length && k < cur.length && common[k] === cur[k]) k++;
+          common = common.slice(0, k);
+        }
+        if (common.length > 0) {
+          await api.setEvIgnore(courseId, common.join("/"), null, true);
+        } else {
+          const seen = new Set<string>();
+          for (const item of courseItems) {
+            const ev = item.evPath.trim();
+            const key = ev ? `p:${ev}` : `f:${item.filename}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            if (ev) await api.setEvIgnore(courseId, ev, null, true);
+            else await api.setEvIgnore(courseId, null, item.filename, true);
+          }
+        }
+      }
+      notify(`Carpeta «${node.name}» ignorada.`);
+      await load();
+      await refreshStatus();
+    });
+  };
+
   const renderFolder = (node: PendingFolderNode, depth: number): JSX.Element => {
     const isOpen = openDirs.has(node.path);
     return (
@@ -2854,6 +2897,17 @@ function DownloadsView({
           </span>
           <span className="entry-title">{node.name}</span>
           <span className="tree-count">{node.totalCount}</span>
+          <button
+            className="ghost sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              void ignoreFolder(node, depth);
+            }}
+            disabled={!!busy}
+            title="Ignorar toda esta carpeta"
+          >
+            Ignorar
+          </button>
         </div>
         {isOpen && (
           <div>
