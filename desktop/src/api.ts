@@ -104,7 +104,16 @@ export const api = {
   downloadOne: (key: string) => invoke<void>("download_one", { key }),
   getLayout: () => invoke<LayoutDto>("get_layout"),
   setLayout: (layout: LayoutDto) => invoke<void>("set_layout", { layout }),
-  previewLayout: (template: string) => invoke<string[]>("preview_layout", { template }),
+  previewLayout: (
+    template: string,
+    ignoreSegments?: string[],
+    maxDepth?: number | null,
+  ) =>
+    invoke<string[]>("preview_layout", {
+      template,
+      ignoreSegments: ignoreSegments ?? null,
+      maxDepth: maxDepth ?? null,
+    }),
   pickLibraryRoot: () => invoke<string | null>("pick_library_root"),
   setLibraryRoot: (path: string) => invoke<StatusDto>("set_library_root", { path }),
   reorganize: (apply: boolean) => invoke<ReorganizeSummaryDto>("reorganize", { apply }),

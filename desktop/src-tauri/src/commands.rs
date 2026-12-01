@@ -250,7 +250,9 @@ pub async fn scan(state: State<'_, AppState>) -> CommandResult<ScanResultDto> {
 
 #[tauri::command]
 pub async fn plan(state: State<'_, AppState>) -> CommandResult<Vec<ussync_app::sync::PlanItem>> {
-    let engine = require_engine(&state)?;
+    let Some(engine) = state.library_root().and_then(|root| state.engine(&root)) else {
+        return Ok(Vec::new());
+    };
     engine.plan().map_err(|error| error.to_string())
 }
 
@@ -327,8 +329,15 @@ pub async fn set_layout(state: State<'_, AppState>, layout: LayoutDto) -> Comman
 }
 
 #[tauri::command]
-pub async fn preview_layout(state: State<'_, AppState>, template: String) -> CommandResult<Vec<String>> {
-    let layout = LibraryLayout::new(template);
+pub async fn preview_layout(
+    state: State<'_, AppState>,
+    template: String,
+    ignore_segments: Option<Vec<String>>,
+    max_depth: Option<usize>,
+) -> CommandResult<Vec<String>> {
+    let layout = LibraryLayout::new(template)
+        .with_ignore_segments(ignore_segments.unwrap_or_default())
+        .with_max_depth(max_depth);
     let documents = state
         .account_id()
         .and_then(|account_id| state.store.documents(&account_id).ok())
@@ -338,10 +347,40 @@ pub async fn preview_layout(state: State<'_, AppState>, template: String) -> Com
         .map(|document| layout.relative_path(&document))
         .collect::<Vec<_>>();
     if samples.is_empty() {
-        samples = vec![
-            "Asignatura/Material de Teoría/Tema 1/Tema1.pdf".to_string(),
-            "Asignatura/Exámenes/Parcial 1.pdf".to_string(),
+        let sample_docs = vec![
+            ussync_core::model::Document {
+                key: "sample-1".to_string(),
+                source: Source::Ev,
+                course_id: "c1".to_string(),
+                course_name: "TAI".to_string(),
+                course_folder: None,
+                path: vec!["Material de Teoría".to_string(), "Tema 1".to_string()],
+                filename: "Tema1.pdf".to_string(),
+                revision: None,
+                size: None,
+                available_from: None,
+                remote_available: true,
+                last_seen: String::new(),
+            },
+            ussync_core::model::Document {
+                key: "sample-2".to_string(),
+                source: Source::Ev,
+                course_id: "c1".to_string(),
+                course_name: "TAI".to_string(),
+                course_folder: None,
+                path: vec!["Exámenes".to_string()],
+                filename: "Parcial 1.pdf".to_string(),
+                revision: None,
+                size: None,
+                available_from: None,
+                remote_available: true,
+                last_seen: String::new(),
+            },
         ];
+        samples = sample_docs
+            .iter()
+            .map(|document| layout.relative_path(document))
+            .collect();
     }
     samples.sort();
     samples.dedup();
