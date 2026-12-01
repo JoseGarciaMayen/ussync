@@ -138,13 +138,13 @@ export default function App() {
   }, [refreshStatus]);
 
   const run = useCallback(
-    async <T,>(label: string, action: () => Promise<T>): Promise<T | null> => {
+    async <T,>(label: string, action: () => Promise<T>): Promise<T | undefined> => {
       setBusy(label);
       try {
         return await action();
       } catch (error) {
         notify(messageOf(error), true);
-        return null;
+        return undefined;
       } finally {
         setBusy(null);
       }
@@ -339,7 +339,7 @@ export default function App() {
 interface CommonProps {
   busy: string | null;
   notify: (text: string, error?: boolean) => void;
-  run: <T>(label: string, action: () => Promise<T>) => Promise<T | null>;
+  run: <T>(label: string, action: () => Promise<T>) => Promise<T | undefined>;
   refreshStatus: () => Promise<void>;
 }
 
@@ -611,7 +611,7 @@ function LibraryView({
 
   const downloadOne = async (key: string) => {
     const result = await run("Descargando documento…", () => api.downloadOne(key));
-    if (result !== null) {
+    if (result !== undefined) {
       notify("Documento descargado.");
       await load();
       await refreshStatus();
@@ -645,7 +645,7 @@ function LibraryView({
       folderLinks: status?.layout.folderLinks ?? [],
     };
     const saved = await run("Guardando estructura…", () => api.setLayout(layout));
-    if (saved === null) return;
+    if (saved === undefined) return;
     if (applyNow) {
       const summary = await run("Reorganizando biblioteca…", () => api.reorganize(true));
       if (summary) {
@@ -664,7 +664,7 @@ function LibraryView({
     const res = await run("Actualizando carpeta de asignatura…", () =>
       api.setCourseFolder(activeCourse.id, trimmed.length > 0 ? trimmed : null),
     );
-    if (res !== null) {
+    if (res !== undefined) {
       notify(`Destino actualizado para ${activeCourse.name}.`);
       await load();
       await refreshStatus();
@@ -674,7 +674,7 @@ function LibraryView({
   const handleMove = useCallback(
     async (fromPath: string, toDir: string) => {
       const res = await run("Moviendo elemento…", () => api.moveLibraryEntry(fromPath, toDir));
-      if (res !== null) {
+      if (res !== undefined) {
         notify("Elemento movido y enlaces actualizados.");
         await load();
         await refreshStatus();
@@ -686,7 +686,7 @@ function LibraryView({
   const handleCopy = useCallback(
     async (fromPath: string, toDir: string) => {
       const res = await run("Copiando elemento…", () => api.copyLibraryEntry(fromPath, toDir));
-      if (res !== null) {
+      if (res !== undefined) {
         notify("Elemento copiado.");
         await load();
         await refreshStatus();
@@ -698,7 +698,7 @@ function LibraryView({
   const handleDelete = useCallback(
     async (path: string, name: string) => {
       const res = await run("Moviendo a la Papelera…", () => api.deleteLibraryEntry(path));
-      if (res !== null) {
+      if (res !== undefined) {
         notify(`Movido a la Papelera: «${name}».`);
         setSelectedEntry((prev) => (prev?.path === path ? null : prev));
         await load();
@@ -803,7 +803,7 @@ function LibraryView({
       const moved = await run("Aplanando subcarpetas…", () =>
         api.flattenLibraryDir(currentDir, actionModal.selected, actionModal.removeEmpty),
       );
-      if (moved !== null) {
+      if (moved !== undefined) {
         notify(
           `Aplanadas ${actionModal.selected.length} subcarpetas (${moved} archivos movidos). Las próximas descargas seguirán esta regla.`,
         );
@@ -822,7 +822,7 @@ function LibraryView({
       const moved = await run("Enlazando carpetas…", () =>
         api.linkLibraryDirs(actionModal.selectedSources, target, actionModal.removeEmpty),
       );
-      if (moved !== null) {
+      if (moved !== undefined) {
         notify(
           `Enlazadas ${actionModal.selectedSources.length} carpetas hacia «${target}» (${moved} archivos movidos).`,
         );
@@ -836,14 +836,14 @@ function LibraryView({
     if (!val && actionModal.kind !== "move") return;
     if (actionModal.kind === "mkdir") {
       const res = await run("Creando carpeta…", () => api.createLibraryDir(currentDir, val));
-      if (res !== null) {
+      if (res !== undefined) {
         notify(`Carpeta «${val}» creada.`);
         setActionModal(null);
         await load();
       }
     } else if (actionModal.kind === "rename") {
       const res = await run("Renombrando…", () => api.renameLibraryEntry(actionModal.path, val));
-      if (res !== null) {
+      if (res !== undefined) {
         notify("Renombrado correctamente.");
         setActionModal(null);
         await load();
@@ -1957,7 +1957,7 @@ function DownloadsView({
 
   const downloadAll = async () => {
     const count = await run("Descargando pendientes…", () => api.downloadPending());
-    if (count !== null) {
+    if (count !== undefined) {
       notify(`Descargados ${count} documentos.`);
       await load();
       await refreshStatus();
@@ -1966,7 +1966,7 @@ function DownloadsView({
 
   const downloadOne = async (key: string) => {
     const result = await run("Descargando documento…", () => api.downloadOne(key));
-    if (result !== null) {
+    if (result !== undefined) {
       notify("Documento descargado.");
       await load();
       await refreshStatus();
@@ -2095,7 +2095,7 @@ function CoursesView({
     const result = await run("Actualizando selección…", () =>
       api.setCourseSelected(course.id, !course.selected),
     );
-    if (result !== null) {
+    if (result !== undefined) {
       await load();
     }
   };
@@ -2105,7 +2105,7 @@ function CoursesView({
     const result = await run("Guardando carpeta de asignatura…", () =>
       api.setCourseFolder(course.id, raw.length > 0 ? raw : null),
     );
-    if (result !== null) {
+    if (result !== undefined) {
       notify(`Carpeta actualizada para ${course.name}.`);
       await load();
     }
@@ -2291,7 +2291,7 @@ function SettingsView({
       folderLinks: status?.layout.folderLinks ?? [],
     };
     const result = await run("Guardando estructura…", () => api.setLayout(layout));
-    if (result !== null) {
+    if (result !== undefined) {
       notify("Estructura guardada.");
       await refreshStatus();
     }
