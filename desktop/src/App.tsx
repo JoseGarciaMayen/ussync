@@ -152,6 +152,19 @@ export default function App() {
     [notify],
   );
 
+  const runBackground = useCallback(
+    (action: () => Promise<void>) => {
+      void (async () => {
+        try {
+          await action();
+        } catch (error) {
+          notify(messageOf(error), true);
+        }
+      })();
+    },
+    [notify],
+  );
+
   const handleLogin = async () => {
     const next = await run("Abriendo el navegador para iniciar sesión…", () => api.login());
     if (next) {
@@ -293,6 +306,7 @@ export default function App() {
             busy={busy}
             notify={notify}
             run={run}
+            runBackground={runBackground}
             refreshStatus={refreshStatus}
             onPickLibrary={handlePickLibrary}
             onGoSettings={() => setTab("settings")}
@@ -304,6 +318,7 @@ export default function App() {
             busy={busy}
             notify={notify}
             run={run}
+            runBackground={runBackground}
             refreshStatus={refreshStatus}
             onScan={handleScan}
           />
@@ -314,6 +329,7 @@ export default function App() {
             busy={busy}
             notify={notify}
             run={run}
+            runBackground={runBackground}
             refreshStatus={refreshStatus}
           />
         )}
@@ -323,6 +339,7 @@ export default function App() {
             busy={busy}
             notify={notify}
             run={run}
+            runBackground={runBackground}
             refreshStatus={refreshStatus}
           />
         )}
@@ -334,6 +351,7 @@ export default function App() {
             busy={busy}
             notify={notify}
             run={run}
+            runBackground={runBackground}
             refreshStatus={refreshStatus}
           />
         )}
@@ -356,6 +374,7 @@ interface CommonProps {
   busy: string | null;
   notify: (text: string, error?: boolean) => void;
   run: <T>(label: string, action: () => Promise<T>) => Promise<T | undefined>;
+  runBackground: (action: () => Promise<void>) => void;
   refreshStatus: () => Promise<void>;
 }
 
@@ -2052,6 +2071,7 @@ function EvExplorerView({
   busy,
   notify,
   run,
+  runBackground,
   refreshStatus,
   onScan,
 }: CommonProps & { status: StatusDto | null; onScan: () => Promise<void> }) {
@@ -2344,29 +2364,44 @@ function EvExplorerView({
     return { subfolders: sortedFolders, files: directFiles };
   }, [plan, courseList, selectedCourseId, evDir, filter, statusFilter, isSearching]);
 
-  const toggleIgnore = async (
+  const toggleIgnore = (
     courseId: string,
     pathPrefix: string | null,
     filename: string | null,
     ignored: boolean,
   ) => {
-    const res = await run(ignored ? "Ignorando en EV…" : "Restaurando en EV…", () =>
-      api.setEvIgnore(courseId, pathPrefix, filename, ignored),
+    const normPrefix = pathPrefix?.trim().toLowerCase() || null;
+    const normName = filename?.trim().toLowerCase() || null;
+    setPlan((prev) =>
+      prev.map((item) => {
+        if (item.courseId !== courseId) return item;
+        if (normPrefix && !item.evPath.toLowerCase().startsWith(normPrefix)) return item;
+        if (normName && !item.filename.toLowerCase().includes(normName)) return item;
+        return {
+          ...item,
+          action: ignored ? "IGNORED" : item.present ? "PRESENT" : "NEW",
+        };
+      }),
     );
-    if (res !== undefined) {
-      notify(ignored ? "Marcado como ignorado." : "Regla de ignorar eliminada.");
+    runBackground(async () => {
+      await api.setEvIgnore(courseId, pathPrefix, filename, ignored);
       await load();
       await refreshStatus();
-    }
+    });
   };
 
-  const downloadOne = async (key: string) => {
-    const res = await run("Descargando documento…", () => api.downloadOne(key));
-    if (res !== undefined) {
+  const downloadOne = (key: string) => {
+    setPlan((prev) =>
+      prev.map((item) =>
+        item.key === key ? { ...item, action: "PRESENT", present: true } : item,
+      ),
+    );
+    runBackground(async () => {
+      await api.downloadOne(key);
       notify("Documento descargado.");
       await load();
       await refreshStatus();
-    }
+    });
   };
 
   const applyLink = async () => {
@@ -2753,6 +2788,7 @@ function DownloadsView({
   busy,
   notify,
   run,
+  runBackground,
   refreshStatus,
 }: CommonProps & { status: StatusDto | null }) {
   const [items, setItems] = useState<PlanItemDto[]>([]);
@@ -2853,17 +2889,20 @@ function DownloadsView({
     }
   };
 
-  const downloadOne = async (key: string) => {
-    const result = await run("Descargando documento…", () => api.downloadOne(key));
-    if (result !== undefined) {
+  const downloadOne = (key: string) => {
+    setItems((prev) => prev.filter((item) => item.key !== key));
+    runBackground(async () => {
+      await api.downloadOne(key);
       notify("Documento descargado.");
       await load();
       await refreshStatus();
-    }
+    });
   };
 
-  const ignoreFolder = async (node: PendingFolderNode, depth: number) => {
-    await run(`Ignorando carpeta «${node.name}»…`, async () => {
+  const ignoreFolder = (node: PendingFolderNode, depth: number) => {
+    const keys = new Set(node.items.map((item) => item.key));
+    setItems((prev) => prev.filter((item) => !keys.has(item.key)));
+    runBackground(async () => {
       const byCourse = new Map<string, PlanItemDto[]>();
       for (const item of node.items) {
         const list = byCourse.get(item.courseId);
@@ -2897,14 +2936,15 @@ function DownloadsView({
           }
         }
       }
-      notify(`Carpeta «${node.name}» ignorada.`);
       await load();
       await refreshStatus();
     });
   };
 
-  const downloadFolder = async (node: PendingFolderNode) => {
-    await run(`Descargando «${node.name}» (${node.items.length})…`, async () => {
+  const downloadFolder = (node: PendingFolderNode) => {
+    const keys = new Set(node.items.map((item) => item.key));
+    setItems((prev) => prev.filter((item) => !keys.has(item.key)));
+    runBackground(async () => {
       for (const item of node.items) {
         await api.downloadOne(item.key);
       }
@@ -2974,13 +3014,14 @@ function DownloadsView({
                 <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
                 <button
                   className="ghost sm"
-                  onClick={() =>
-                    void run("Ignorando en EV…", async () => {
+                  onClick={() => {
+                    setItems((prev) => prev.filter((it) => it.key !== item.key));
+                    runBackground(async () => {
                       await api.setEvIgnore(item.courseId, null, item.filename, true);
                       await load();
                       await refreshStatus();
-                    })
-                  }
+                    });
+                  }}
                   disabled={!!busy}
                 >
                   Ignorar
@@ -3048,13 +3089,14 @@ function DownloadsView({
                 <span className={`status ${item.action}`}>{labelFor(item.action)}</span>
                 <button
                   className="ghost sm"
-                  onClick={() =>
-                    void run("Ignorando en EV…", async () => {
+                  onClick={() => {
+                    setItems((prev) => prev.filter((it) => it.key !== item.key));
+                    runBackground(async () => {
                       await api.setEvIgnore(item.courseId, null, item.filename, true);
                       await load();
                       await refreshStatus();
-                    })
-                  }
+                    });
+                  }}
                   disabled={!!busy}
                 >
                   Ignorar
@@ -3080,6 +3122,7 @@ function CoursesView({
   busy,
   notify,
   run,
+  runBackground,
   refreshStatus,
 }: CommonProps & { status: StatusDto | null }) {
   const [courses, setCourses] = useState<CourseDto[]>([]);
@@ -3132,32 +3175,28 @@ function CoursesView({
     }
   };
 
-  const toggleSelected = async (course: CourseDto) => {
+  const toggleSelected = (course: CourseDto) => {
     const nextSelected = !course.selected;
-    const result = await run("Actualizando selección…", () =>
-      api.setCourseSelected(course.id, nextSelected),
+    setCourses((prev) =>
+      prev.map((item) => (item.id === course.id ? { ...item, selected: nextSelected } : item)),
     );
-    if (result !== undefined) {
-      setCourses((prev) =>
-        prev.map((item) => (item.id === course.id ? { ...item, selected: nextSelected } : item)),
-      );
+    runBackground(async () => {
+      await api.setCourseSelected(course.id, nextSelected);
       await refreshStatus();
-    }
+    });
   };
 
-  const saveFolder = async (course: CourseDto, silent = false) => {
+  const saveFolder = (course: CourseDto, silent = false) => {
     const raw = (folders[course.id] ?? "").trim();
     const nextFolder = raw.length > 0 ? raw : null;
     if (nextFolder === (course.folder ?? null)) return;
-    const result = await run("Guardando carpeta de asignatura…", () =>
-      api.setCourseFolder(course.id, nextFolder),
+    setCourses((prev) =>
+      prev.map((item) => (item.id === course.id ? { ...item, folder: nextFolder } : item)),
     );
-    if (result !== undefined) {
-      setCourses((prev) =>
-        prev.map((item) => (item.id === course.id ? { ...item, folder: nextFolder } : item)),
-      );
+    runBackground(async () => {
+      await api.setCourseFolder(course.id, nextFolder);
       if (!silent) notify(`Carpeta actualizada para ${course.name}.`);
-    }
+    });
   };
 
   return (
