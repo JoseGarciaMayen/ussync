@@ -107,9 +107,21 @@ La arquitectura y el estado compartido se describen en [`docs/DESKTOP_ARCHITECTU
 El proyecto es una aplicación nativa para Android desarrollada en Kotlin y Jetpack Compose.
 
 ### Requisitos:
-- Android Studio Ladybug / Koala o superior.
-- JDK 17 (`JAVA_HOME`).
-- Android SDK 35.
+- JDK 17 (`JAVA_HOME`, o una instalación estándar que el script detecte).
+- Android SDK 35 con `platform-tools`.
+- Android Studio es opcional: también sirven los command-line tools.
+
+`local.properties` es específico de cada máquina y está ignorado por git. Lo genera
+Android Studio o `android-install.sh` con la ruta de tu SDK; no lo subas al
+repositorio. Para indicar el SDK manualmente:
+
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"   # o ANDROID_SDK_ROOT
+```
+
+`android-install.sh` busca el SDK en `ANDROID_SDK_ROOT`, `ANDROID_HOME`,
+`local.properties`, `~/Android/Sdk`, `~/Library/Android/sdk`, `/usr/lib/android-sdk`
+y en `Android/Sdk` dentro del propio repositorio.
 
 ### Comandos útiles:
 

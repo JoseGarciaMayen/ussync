@@ -88,9 +88,21 @@ npm run tauri build
 USSync is a modern native Android application built with Kotlin and Jetpack Compose.
 
 ### Requirements:
-- Android Studio Ladybug / Koala or newer.
-- JDK 17 (`JAVA_HOME`).
-- Android SDK 35.
+- JDK 17 (`JAVA_HOME`, or a standard installation the script can detect).
+- Android SDK 35 with `platform-tools`.
+- Android Studio is optional: the command-line tools are enough.
+
+`local.properties` is machine-specific and ignored by git. Android Studio or
+`android-install.sh` generates it with your SDK path; don't commit it. To point to
+the SDK manually:
+
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"   # or ANDROID_SDK_ROOT
+```
+
+`android-install.sh` looks for the SDK in `ANDROID_SDK_ROOT`, `ANDROID_HOME`,
+`local.properties`, `~/Android/Sdk`, `~/Library/Android/sdk`, `/usr/lib/android-sdk`
+and in `Android/Sdk` inside the repository itself.
 
 ### Useful Commands:
 

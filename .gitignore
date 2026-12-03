@@ -30,3 +30,6 @@ node_modules/
 !android/**
 desktop/dist
 desktop/src-tauri/gen/
+.idea/
+*.iml
+.DS_Store
